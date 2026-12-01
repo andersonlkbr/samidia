@@ -668,9 +668,11 @@
     wrap.className = 'midia-wrap ' + getFitClass();
 
     if (item.tipo === 'imagem') {
+      wrap.className += ' midia-fade-in';
       var img = doc.createElement('img');
       img.className = 'midia-el';
       img.onload = function () {
+        wrap.className = 'midia-wrap ' + getFitClass() + ' midia-fade-in midia-fade-visible';
         preloadNextItem();
       };
       img.onerror = function () {

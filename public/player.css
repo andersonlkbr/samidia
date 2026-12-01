@@ -45,7 +45,7 @@ html, body {
   bottom: 0;
 }
 
-/* Camadas de mídia (transição leve no modo moderno, troca direta no modo legado) */
+/* Camadas de mídia (crossfade suave sem tela preta no modo moderno; fade leve no modo legado) */
 #conteudo {
   position: absolute;
   top: 0;
@@ -54,11 +54,44 @@ html, body {
   bottom: 0;
   overflow: hidden;
   opacity: 1;
+  background: #000000;
 }
 
-.mode-modern #conteudo {
-  -webkit-transition: opacity 0.35s ease;
-  transition: opacity 0.35s ease;
+.slide-layer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  overflow: hidden;
+  background: #000000;
+  z-index: 2;
+  opacity: 0;
+  -webkit-transform: scale(1.016);
+  transform: scale(1.016);
+  -webkit-transition: opacity 0.85s cubic-bezier(0.4, 0, 0.2, 1), -webkit-transform 0.85s cubic-bezier(0.4, 0, 0.2, 1);
+  transition: opacity 0.85s cubic-bezier(0.4, 0, 0.2, 1), transform 0.85s cubic-bezier(0.4, 0, 0.2, 1);
+  will-change: opacity, transform;
+}
+
+.slide-layer.slide-layer-active {
+  opacity: 1;
+  -webkit-transform: scale(1);
+  transform: scale(1);
+}
+
+.slide-layer.slide-layer-outgoing {
+  z-index: 1;
+}
+
+.mode-legacy .midia-fade-in {
+  opacity: 0;
+  -webkit-transition: opacity 0.45s ease;
+  transition: opacity 0.45s ease;
+}
+
+.mode-legacy .midia-fade-in.midia-fade-visible {
+  opacity: 1;
 }
 
 /* Modos de exibição (cover / contain / fill / center) */

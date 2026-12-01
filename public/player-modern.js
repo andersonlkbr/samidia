@@ -62,6 +62,10 @@
     activeMediaEl: null,
     activeObjectUrl: null,
     activeDynamicCleanup: null,
+    activeLayer: null,
+    outgoingLayer: null,
+    outgoingTimer: null,
+    renderSeq: 0,
     watchdogTimer: null,
     syncTimer: null,
     heartbeatTimer: null,
@@ -242,7 +246,49 @@
     }, ms);
   }
 
+  function disposeLayer(layer) {
+    if (!layer) return;
+    if (typeof layer.dynamicCleanup === 'function') {
+      try { layer.dynamicCleanup(); } catch {}
+      layer.dynamicCleanup = null;
+    }
+    if (layer.video) {
+      try {
+        layer.video.onended = null;
+        layer.video.onerror = null;
+        layer.video.pause();
+        layer.video.removeAttribute('src');
+        layer.video.load();
+      } catch {}
+      layer.video = null;
+    }
+    if (layer.objectUrl) {
+      try { URL.revokeObjectURL(layer.objectUrl); } catch {}
+      layer.objectUrl = null;
+    }
+    if (layer.el && layer.el.parentNode) {
+      try { layer.el.parentNode.removeChild(layer.el); } catch {}
+    }
+  }
+
+  function flushOutgoingLayer() {
+    if (state.outgoingTimer) {
+      clearTimeout(state.outgoingTimer);
+      state.outgoingTimer = null;
+    }
+    if (state.outgoingLayer) {
+      disposeLayer(state.outgoingLayer);
+      state.outgoingLayer = null;
+    }
+  }
+
   function releaseActiveMedia() {
+    state.renderSeq++;
+    flushOutgoingLayer();
+    if (state.activeLayer) {
+      disposeLayer(state.activeLayer);
+      state.activeLayer = null;
+    }
     if (typeof state.activeDynamicCleanup === 'function') {
       try { state.activeDynamicCleanup(); } catch {}
       state.activeDynamicCleanup = null;
@@ -263,6 +309,60 @@
       state.activeObjectUrl = null;
     }
     conteudoEl.innerHTML = '';
+  }
+
+  function transitionToLayer(newEl, meta = {}) {
+    flushOutgoingLayer();
+
+    const prev = state.activeLayer;
+    if (prev) {
+      // Libera decoder de vídeo anterior imediatamente para nunca competir por hardware
+      if (prev.video) {
+        try {
+          prev.video.onended = null;
+          prev.video.onerror = null;
+          prev.video.pause();
+          prev.video.removeAttribute('src');
+          prev.video.load();
+        } catch {}
+        prev.video = null;
+      }
+      if (prev.el) {
+        prev.el.classList.add('slide-layer-outgoing');
+      }
+      state.outgoingLayer = prev;
+    }
+
+    newEl.classList.add('slide-layer');
+    conteudoEl.style.opacity = '1';
+    conteudoEl.appendChild(newEl);
+
+    const nextLayer = {
+      el: newEl,
+      objectUrl: meta.objectUrl || null,
+      dynamicCleanup: meta.dynamicCleanup || null,
+      video: meta.video || null,
+    };
+    state.activeLayer = nextLayer;
+    state.activeVideo = nextLayer.video;
+    state.activeObjectUrl = nextLayer.objectUrl;
+    state.activeDynamicCleanup = nextLayer.dynamicCleanup;
+    state.activeMediaEl = meta.mediaEl || null;
+
+    // Crossfade suave em GPU (double rAF garante transição CSS desde opacity 0 -> 1)
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        if (state.activeLayer === nextLayer) {
+          newEl.classList.add('slide-layer-active');
+        }
+      });
+    });
+
+    if (state.outgoingLayer) {
+      state.outgoingTimer = setTimeout(() => {
+        flushOutgoingLayer();
+      }, 920);
+    }
   }
 
   function applyLayoutConfig() {
@@ -708,9 +808,7 @@
 
   async function renderMidia(item) {
     clearWatchdog();
-    conteudoEl.style.opacity = '0';
-    await sleep(180);
-    releaseActiveMedia();
+    const mySeq = ++state.renderSeq;
 
     const inicioMs = Date.now();
     const durSec = Number(item.duracao) || (item.tipo === 'video' ? 20 : 10);
@@ -718,6 +816,7 @@
     state.statusPlayer = 'reproduzindo';
 
     const finishSuccess = () => {
+      if (mySeq !== state.renderSeq) return;
       state.falhasConsecutivas = 0;
       state.ultimoErro = null;
       const fimMs = Date.now();
@@ -738,6 +837,7 @@
     };
 
     const finishError = (reason) => {
+      if (mySeq !== state.renderSeq) return;
       state.falhasConsecutivas++;
       state.ultimoErro = reason;
       const fimMs = Date.now();
@@ -764,11 +864,16 @@
 
     if (item.tipo === 'dynamic_screen' && item.dynamic_screen && window.SAmidiaDynamicRenderer) {
       try {
-        state.activeDynamicCleanup = window.SAmidiaDynamicRenderer.renderInto(conteudoEl, item.dynamic_screen, {
+        const layer = document.createElement('div');
+        transitionToLayer(layer, {});
+        const cleanup = window.SAmidiaDynamicRenderer.renderInto(layer, item.dynamic_screen, {
           clima: state.clima,
           config: state.config,
         });
-        conteudoEl.style.opacity = '1';
+        if (state.activeLayer && state.activeLayer.el === layer) {
+          state.activeLayer.dynamicCleanup = cleanup;
+          state.activeDynamicCleanup = cleanup;
+        }
         armWatchdog(durSec * 1000, finishSuccess);
       } catch (e) {
         finishError('Falha ao renderizar tela dinâmica');
@@ -777,29 +882,37 @@
     }
 
     if (item.tipo === 'texto') {
-      conteudoEl.innerHTML = `
+      const layer = document.createElement('div');
+      layer.innerHTML = `
         <div class="slide-texto"><div class="slide-texto-inner">
           <div class="slide-texto-titulo">${escapeHtml(item.nome || 'Comunicado')}</div>
           <div class="slide-texto-corpo">${escapeHtml(item.conteudo_texto || '')}</div>
         </div></div>`;
-      conteudoEl.style.opacity = '1';
+      transitionToLayer(layer, {});
       armWatchdog(durSec * 1000, finishSuccess);
       return;
     }
 
     if (item.tipo === 'html') {
+      const layer = document.createElement('div');
       const iframe = document.createElement('iframe');
       iframe.className = 'slide-html-frame';
       iframe.setAttribute('sandbox', 'allow-same-origin');
       iframe.srcdoc = item.conteudo_texto || '';
-      conteudoEl.appendChild(iframe);
-      conteudoEl.style.opacity = '1';
+      layer.appendChild(iframe);
+      transitionToLayer(layer, {});
       armWatchdog(durSec * 1000, finishSuccess);
       return;
     }
 
     const resolved = await resolvePlayableUrl(item.url);
-    if (resolved.isObjectUrl) state.activeObjectUrl = resolved.src;
+    if (mySeq !== state.renderSeq) {
+      if (resolved.isObjectUrl) {
+        try { URL.revokeObjectURL(resolved.src); } catch {}
+      }
+      return;
+    }
+    const objUrl = resolved.isObjectUrl ? resolved.src : null;
 
     const wrap = document.createElement('div');
     wrap.className = `midia-wrap ${getFitClass()}`;
@@ -808,13 +921,43 @@
       const img = document.createElement('img');
       img.className = 'midia-el';
       img.crossOrigin = 'anonymous';
-      img.onload = () => { conteudoEl.style.opacity = '1'; };
-      img.onerror = () => finishError('Imagem indisponível ou corrompida');
+      img.decoding = 'async';
+
+      let settled = false;
+      const onReady = () => {
+        if (settled) return;
+        settled = true;
+        if (mySeq !== state.renderSeq) {
+          if (objUrl) { try { URL.revokeObjectURL(objUrl); } catch {} }
+          return;
+        }
+        wrap.appendChild(img);
+        transitionToLayer(wrap, { objectUrl: objUrl, mediaEl: img });
+        armWatchdog(durSec * 1000, finishSuccess);
+      };
+
+      img.onload = () => {
+        if (typeof img.decode === 'function') {
+          img.decode().catch(() => {}).finally(onReady);
+        } else {
+          onReady();
+        }
+      };
+      img.onerror = () => {
+        if (settled) return;
+        settled = true;
+        if (objUrl) { try { URL.revokeObjectURL(objUrl); } catch {} }
+        finishError('Imagem indisponível ou corrompida');
+      };
+      // Timeout de segurança caso a imagem demore muito para carregar
+      armWatchdog(12000, () => {
+        if (!settled) {
+          settled = true;
+          if (objUrl) { try { URL.revokeObjectURL(objUrl); } catch {} }
+          finishError('Tempo esgotado ao carregar imagem');
+        }
+      });
       img.src = resolved.src;
-      state.activeMediaEl = img;
-      wrap.appendChild(img);
-      conteudoEl.appendChild(wrap);
-      armWatchdog(durSec * 1000, finishSuccess);
       return;
     }
 
@@ -828,28 +971,25 @@
       video.muted = vol <= 0;
       video.volume = Math.max(0, Math.min(1, vol / 100));
 
-      state.activeVideo = video;
-      state.activeMediaEl = video;
       video.onended = finishSuccess;
       video.onerror = () => finishError('Erro de decodificação de vídeo');
       video.src = resolved.src;
       wrap.appendChild(video);
-      conteudoEl.appendChild(wrap);
+      transitionToLayer(wrap, { objectUrl: objUrl, video, mediaEl: video });
 
       try {
         await video.play();
-        conteudoEl.style.opacity = '1';
       } catch {
         video.muted = true;
         try {
           await video.play();
-          conteudoEl.style.opacity = '1';
         } catch {
           finishError('Autoplay bloqueado pelo navegador');
           return;
         }
       }
 
+      if (mySeq !== state.renderSeq) return;
       const safeDur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : durSec;
       armWatchdog((safeDur + 12) * 1000, finishSuccess);
       return;
@@ -860,8 +1000,8 @@
 
   function renderNoticia() {
     if (!state.noticias.length) return tocar();
-    releaseActiveMedia();
     clearWatchdog();
+    state.renderSeq++;
     const n = state.noticias[Math.floor(Math.random() * state.noticias.length)];
     state.midiaAtual = `Notícia: ${n.titulo}`;
     const fonteBase = n.fonte || 'Últimas Notícias';
@@ -869,7 +1009,8 @@
       ? `${fonteBase} • ${n.regiao_label}`
       : fonteBase;
     const hasPhoto = Boolean(n.imagem && !String(n.imagem).includes('fallback.jpg'));
-    conteudoEl.innerHTML = `
+    const layer = document.createElement('div');
+    layer.innerHTML = `
       <div class="noticia-full" style="${hasPhoto ? '' : 'background:linear-gradient(135deg,#0f172a 0%,#1e293b 55%,#0c4a6e 100%);'}">
         ${hasPhoto ? `<img class="noticia-img" src="${escapeHtml(n.imagem)}" alt="" />` : ''}
         <div class="noticia-overlay">
@@ -878,7 +1019,7 @@
           ${n.resumo ? `<div class="noticia-resumo">${escapeHtml(n.resumo)}</div>` : ''}
         </div>
       </div>`;
-    conteudoEl.style.opacity = '1';
+    transitionToLayer(layer, {});
     armWatchdog((state.config.noticias_duracao || 10) * 1000, tocar);
   }
 
@@ -913,8 +1054,8 @@
 
   function renderClima() {
     if (!state.clima || !state.clima.cidade) return tocar();
-    releaseActiveMedia();
     clearWatchdog();
+    state.renderSeq++;
     const c = state.clima;
     state.midiaAtual = `Clima: ${c.cidade} ${c.temperatura}°C`;
 
@@ -972,7 +1113,8 @@
       )
       .join('');
 
-    conteudoEl.innerHTML = `
+    const layer = document.createElement('div');
+    layer.innerHTML = `
       <div class="clima-full ${themeCls}"><div class="clima-center"><div class="clima-card">
         <div class="clima-header">
           <div class="clima-header-left"><span class="clima-badge">Previsão do Tempo${c.regiao ? ' • ' + escapeHtml(c.regiao) : ''}</span></div>
@@ -994,7 +1136,7 @@
         <div class="clima-prev-title">Próximos Dias</div>
         <div class="clima-prev-table">${prevHtml}</div>
       </div></div></div>`;
-    conteudoEl.style.opacity = '1';
+    transitionToLayer(layer, {});
     armWatchdog((state.config.clima_duracao || 12) * 1000, tocar);
   }
 
