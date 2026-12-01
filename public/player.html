@@ -5,7 +5,7 @@
   <meta http-equiv="X-UA-Compatible" content="IE=edge" />
   <meta name="viewport" content="width=device-width, height=device-height, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>SAmídia Player</title>
-  <link rel="stylesheet" href="/player.css?v=3.1.0" />
+  <link rel="stylesheet" href="/player.css?v=3.2.0" />
 </head>
 <body>
   <div id="viewport">
@@ -20,6 +20,8 @@
     </footer>
   </div>
   <div id="secret-hotspot" title=""></div>
+
+  <script type="text/javascript" src="/dynamic-renderer.js?v=3.2.0"></script>
 
   <!-- Bootstrap ES5 puro: detecta recursos reais (não apenas User-Agent) e carrega player-modern.js ou player-legacy.js -->
   <script type="text/javascript">
@@ -96,7 +98,7 @@
 
       var script = document.createElement('script');
       script.type = 'text/javascript';
-      script.src = useModern ? '/player-modern.js?v=3.1.0' : '/player-legacy.js?v=3.1.0';
+      script.src = useModern ? '/player-modern.js?v=3.2.0' : '/player-legacy.js?v=3.2.0';
       document.body.appendChild(script);
 
       // Service Worker apenas como melhoria progressiva no modo moderno (nunca obrigatório)

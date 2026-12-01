@@ -9,6 +9,7 @@ import Dashboard from './pages/Dashboard';
 import TVs from './pages/TVs';
 import Campanhas from './pages/Campanhas';
 import CampanhaDetalhes from './pages/CampanhaDetalhes';
+import TelasDinamicas from './pages/TelasDinamicas';
 import Midias from './pages/Midias';
 import Empresas from './pages/Empresas';
 import Usuarios from './pages/Usuarios';
@@ -37,6 +38,7 @@ export default function App() {
                 <Route path="tvs" element={<TVs />} />
                 <Route path="campanhas" element={<Campanhas />} />
                 <Route path="campanhas/:id" element={<CampanhaDetalhes />} />
+                <Route path="telas-dinamicas" element={<TelasDinamicas />} />
                 <Route path="midias" element={<Midias />} />
                 <Route path="empresas" element={<Empresas />} />
                 <Route path="usuarios" element={<Usuarios />} />

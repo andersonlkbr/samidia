@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 180" width="640" height="180">
+  <defs>
+    <linearGradient id="pinkGlow" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#f43f8e"/>
+      <stop offset="100%" stop-color="#ec4899"/>
+    </linearGradient>
+  </defs>
+  <rect x="18" y="24" width="128" height="128" rx="28" fill="url(#pinkGlow)"/>
+  <text x="82" y="106" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="60" font-weight="900" fill="#ffffff" letter-spacing="-2">SN</text>
+  <text x="172" y="72" font-family="Arial, Helvetica, sans-serif" font-size="22" font-weight="700" fill="#f472b6" letter-spacing="6">STUDIO</text>
+  <text x="170" y="122" font-family="Arial, Helvetica, sans-serif" font-size="44" font-weight="900" fill="#ffffff" letter-spacing="1">SANDRA NASCIMENTO</text>
+  <rect x="172" y="136" width="180" height="4" rx="2" fill="url(#pinkGlow)"/>
+</svg>

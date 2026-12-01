@@ -4,6 +4,7 @@ import {
   LayoutDashboard,
   Monitor,
   Megaphone,
+  Sparkles,
   FolderOpen,
   Building2,
   Users,
@@ -29,6 +30,7 @@ const Sidebar = ({ onClose, collapsed = false, onToggleCollapse }) => {
     { to: '/dashboard', icon: LayoutDashboard, label: 'Dashboard' },
     { to: '/tvs', icon: Monitor, label: 'Telas & TVs' },
     { to: '/campanhas', icon: Megaphone, label: 'Campanhas / Playlists' },
+    { to: '/telas-dinamicas', icon: Sparkles, label: 'Telas Dinâmicas' },
     { to: '/midias', icon: FolderOpen, label: 'Biblioteca de Mídias' },
     ...(isAdmin
       ? [

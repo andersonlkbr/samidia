@@ -3,17 +3,19 @@ const crypto = require('crypto');
 const router = express.Router();
 const db = require('../database');
 const { autenticarDispositivo } = require('../middleware/auth');
+const { gerarQrSvg } = require('./telasDinamicas');
 
 /* =========================
    AVALIADOR DE AGENDAMENTO COM FUSO HORÁRIO DA TELA
+   Padrão local: America/Fortaleza
 ========================= */
-function getZonedNow(timezone = 'America/Sao_Paulo') {
+function getZonedNow(timezone = 'America/Fortaleza') {
   const now = new Date();
-  let tz = timezone || 'America/Sao_Paulo';
+  let tz = timezone || 'America/Fortaleza';
   try {
     new Intl.DateTimeFormat('en-CA', { timeZone: tz }).format(now);
   } catch {
-    tz = 'America/Sao_Paulo';
+    tz = 'America/Fortaleza';
   }
 
   const parts = new Intl.DateTimeFormat('en-CA', {
@@ -35,7 +37,10 @@ function getZonedNow(timezone = 'America/Sao_Paulo') {
 
   return {
     hoje: `${map.year}-${map.month}-${map.day}`, // YYYY-MM-DD
+    diaMes: `${map.day}/${map.month}`, // DD/MM
+    mes: map.month,
     horaAtual: `${hour}:${map.minute}`, // HH:MM
+    horaNum: parseInt(hour, 10) || 0,
     diaSemana: weekdayMap[map.weekday] ?? String(now.getDay()),
     timezone: tz,
   };
@@ -49,7 +54,6 @@ function isWithinSchedule(item, zoned) {
     if (item.hora_inicio <= item.hora_fim) {
       if (zoned.horaAtual < item.hora_inicio || zoned.horaAtual > item.hora_fim) return false;
     } else {
-      // Janela noturna (ex: 22:00 às 06:00)
       if (zoned.horaAtual < item.hora_inicio && zoned.horaAtual > item.hora_fim) return false;
     }
   } else if (item.hora_inicio && zoned.horaAtual < item.hora_inicio) {
@@ -83,23 +87,63 @@ function selectBestUrl(midia, perfilPreferido) {
     for (const p of lista) {
       if (variantes[p]) return variantes[p];
     }
-  } catch (_) {
-    // ignora
-  }
+  } catch (_) {}
   return midia.url;
+}
+
+function safeJson(str, fb = {}) {
+  try {
+    return typeof str === 'string' ? JSON.parse(str) : str || fb;
+  } catch {
+    return fb;
+  }
+}
+
+async function resolveDynamicPayload(telaRow, tvEmpresaId, zoned) {
+  if (!telaRow || !telaRow.ativo) return null;
+  if (!isWithinSchedule(telaRow, zoned)) return null;
+
+  const visual = safeJson(telaRow.visual_json, {});
+  const conteudo = safeJson(telaRow.conteudo_json, {});
+  const qrSvg = visual.qr_url ? await gerarQrSvg(visual.qr_url) : '';
+
+  let frasesLista = [];
+  if (telaRow.tipo === 'motivacional' && conteudo.categoria_frases_id) {
+    const rows = await db.allAsync(
+      `SELECT id, texto, autor, periodo_horario, data_especifica
+       FROM frases
+       WHERE categoria_id = ? AND ativo = 1
+         AND (compartilhada = 1 OR empresa_id = ? OR empresa_id IS NULL)
+       ORDER BY ordem ASC, criado_em ASC`,
+      [conteudo.categoria_frases_id, tvEmpresaId || '']
+    );
+    frasesLista = rows || [];
+  }
+
+  return {
+    id: telaRow.id,
+    nome: telaRow.nome,
+    tipo_modelo: telaRow.tipo,
+    orientacao: telaRow.orientacao || 'horizontal',
+    versao: telaRow.versao || 1,
+    visual,
+    conteudo,
+    qr_svg: qrSvg,
+    frases_lista: frasesLista,
+  };
 }
 
 /* =========================
    GET /api/playlist/:tv
    Manifesto versionado com ETag/304, prioridades, emergência,
-   contingência, fuso horário e perfil de vídeo
+   contingência, fuso horário, perfil de vídeo e dynamic_screen
 ========================= */
 router.get('/:tv', autenticarDispositivo, async (req, res) => {
   const { tv } = req.params;
 
   try {
     const tvRow = await db.getAsync(
-      `SELECT id, nome, cidade, estado, orientacao, resolucao, modo_exibicao, rotacao,
+      `SELECT id, empresa_id, nome, cidade, estado, orientacao, resolucao, modo_exibicao, rotacao,
               timezone, heartbeat_interval, sync_interval, perfil_video,
               noticias_frequencia, clima_frequencia, noticias_duracao, clima_duracao,
               exibir_noticias, exibir_clima, exibir_relogio, ticker_texto,
@@ -108,10 +152,10 @@ router.get('/:tv', autenticarDispositivo, async (req, res) => {
       [tv]
     );
 
-    const zoned = getZonedNow(tvRow?.timezone);
+    const zoned = getZonedNow(tvRow?.timezone || 'America/Fortaleza');
     const perfil = req.query.perfil || tvRow?.perfil_video || 'padrao';
 
-    // 1. Buscar campanhas ativas vinculadas à TV
+    // 1. Campanhas ativas vinculadas à TV
     const campanhas = await db.allAsync(
       `SELECT c.*
        FROM campanhas c
@@ -151,7 +195,7 @@ router.get('/:tv', autenticarDispositivo, async (req, res) => {
       if (midiasSelecionadas.length > 0) modoAtivo = 'emergencial';
     }
 
-    // Prioridade 2: Campanhas normais + mídias legadas diretas na TV
+    // Prioridade 2: Campanhas normais + mídias legadas diretas + telas dinâmicas vinculadas diretamente à TV
     if (midiasSelecionadas.length === 0) {
       const midiasNormais = await fetchMidiasForCampanhas(normais);
       const midiasLegado = await db.allAsync(
@@ -162,6 +206,27 @@ router.get('/:tv', autenticarDispositivo, async (req, res) => {
       );
       const legadoFiltrado = midiasLegado.filter((m) => isWithinSchedule(m, zoned));
       midiasSelecionadas = [...midiasNormais, ...legadoFiltrado];
+
+      // Telas dinâmicas vinculadas diretamente à TV (fora de campanhas)
+      const telasDiretas = await db.allAsync(
+        `SELECT td.*
+         FROM telas_dinamicas td
+         INNER JOIN tela_dinamica_tvs tdt ON td.id = tdt.tela_id
+         WHERE tdt.tv_id = ? AND td.ativo = 1
+         ORDER BY td.atualizado_em DESC`,
+        [tv]
+      );
+      for (const td of telasDiretas) {
+        midiasSelecionadas.push({
+          id: `dyn_direct_${td.id}`,
+          campanha_id: null,
+          nome: td.nome,
+          tipo: 'dynamic_screen',
+          tela_dinamica_id: td.id,
+          duracao: td.duracao || 15,
+          _telaRow: td,
+        });
+      }
     }
 
     // Prioridade 3: Campanha de contingência
@@ -170,7 +235,7 @@ router.get('/:tv', autenticarDispositivo, async (req, res) => {
       if (midiasSelecionadas.length > 0) modoAtivo = 'contingencia';
     }
 
-    // Deduplicar preservando ordem
+    // Deduplicar e montar manifesto final
     const seen = new Set();
     const playlist = [];
     const shuffle = normais.some((c) => c.modo_reproducao === 'aleatorio') && modoAtivo === 'normal';
@@ -180,6 +245,35 @@ router.get('/:tv', autenticarDispositivo, async (req, res) => {
       seen.add(m.id);
 
       const tipo = m.tipo || 'imagem';
+
+      if (tipo === 'dynamic_screen') {
+        const telaRow =
+          m._telaRow ||
+          (m.tela_dinamica_id
+            ? await db.getAsync('SELECT * FROM telas_dinamicas WHERE id = ?', [m.tela_dinamica_id])
+            : null);
+        const dyn = await resolveDynamicPayload(telaRow, tvRow?.empresa_id, zoned);
+        if (!dyn) continue; // Tela dinâmica desativada ou fora do agendamento
+
+        playlist.push({
+          id: m.id,
+          campanha_id: m.campanha_id || null,
+          campanha_nome: m._campanha?.nome || null,
+          nome: dyn.nome || m.nome || 'Tela Dinâmica',
+          tipo: 'dynamic_screen',
+          duracao: m.duracao || telaRow.duracao || 15,
+          dynamic_screen: dyn,
+          // URLs de assets visuais para cache offline automático no player moderno
+          cache_assets: [
+            dyn.visual?.logo_url,
+            dyn.visual?.bg_imagem,
+            dyn.conteudo?.imagem_url,
+            ...((dyn.conteudo?.lista || []).map((p) => p.foto_url)),
+          ].filter(Boolean),
+        });
+        continue;
+      }
+
       if ((tipo === 'imagem' || tipo === 'video') && !m.url) continue;
 
       playlist.push({
@@ -241,7 +335,6 @@ router.get('/:tv', autenticarDispositivo, async (req, res) => {
       modo_ativo: modoAtivo,
     };
 
-    // Versão determinística do manifesto para sincronização incremental + ETag
     const hashBase = JSON.stringify({ playlist, config });
     const version = crypto.createHash('sha256').update(hashBase).digest('hex').slice(0, 16);
     const etag = `"${version}"`;
@@ -253,7 +346,6 @@ router.get('/:tv', autenticarDispositivo, async (req, res) => {
       return res.status(304).end();
     }
 
-    // Atualizar playlist_versao na TV de forma assíncrona
     db.run('UPDATE tvs SET playlist_versao = ? WHERE id = ?', [version, tv], () => {});
 
     res.json({

@@ -378,6 +378,30 @@ class PlayerActivity : AppCompatActivity() {
                 webView.loadDataWithBaseURL(serverUrl, item.optString("conteudo_texto", ""), "text/html", "UTF-8", null)
                 armWatchdog(durSec * 1000L) { reportEnd(true) }
             }
+            "dynamic_screen" -> {
+                val dynObj = item.optJSONObject("dynamic_screen")
+                if (dynObj == null) {
+                    reportEnd(false, "Dados de tela dinâmica ausentes")
+                    return
+                }
+                val dynHtml = """
+                    <!DOCTYPE html><html><head><meta charset="UTF-8"/>
+                    <link rel="stylesheet" href="$serverUrl/player.css?v=3.2.0"/>
+                    <script src="$serverUrl/dynamic-renderer.js?v=3.2.0"></script>
+                    </head><body style="margin:0;background:#000;overflow:hidden;">
+                    <div id="root" style="position:fixed;top:0;left:0;right:0;bottom:0;"></div>
+                    <script>
+                    window.onload = function(){
+                      if (window.SAmidiaDynamicRenderer) {
+                        window.SAmidiaDynamicRenderer.renderInto(document.getElementById('root'), ${dynObj.toString()}, {});
+                      }
+                    };
+                    </script></body></html>
+                """.trimIndent()
+                webView.visibility = View.VISIBLE
+                webView.loadDataWithBaseURL(serverUrl, dynHtml, "text/html", "UTF-8", null)
+                armWatchdog(durSec * 1000L) { reportEnd(true) }
+            }
             "imagem" -> {
                 val fullUrl = resolveFullUrl(rawUrl)
                 val localFile = cacheManager.getLocalFileForUrl(fullUrl)

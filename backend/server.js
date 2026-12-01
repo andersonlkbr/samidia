@@ -100,6 +100,10 @@ app.use('/api/empresa', autenticar, apenasRole('super_admin', 'admin'), require(
 // Gestão de Mídias & Biblioteca
 app.use('/api/midia', autenticar, require('./routes/midia'));
 
+// Telas Dinâmicas & Banco de Frases
+app.use('/api/telas-dinamicas', autenticar, require('./routes/telasDinamicas'));
+app.use('/api/frases', autenticar, require('./routes/frases'));
+
 // Gestão de Usuários
 app.use('/api/usuario', autenticar, apenasRole('super_admin', 'admin'), require('./routes/usuario'));
 

@@ -108,34 +108,36 @@ test.after(async () => {
 /* =========================================================
    1. COMPATIBILIDADE ES5 LEGADO & META DE TAMANHO DO PLAYER
 ========================================================= */
-test('Player Legacy JS é 100% ES5 estrito (sem const/let/arrow/async/fetch/Promise)', () => {
-  const code = fs.readFileSync(path.join(__dirname, '../public/player-legacy.js'), 'utf8');
-  const stripped = code
-    .replace(/\/\*[\s\S]*?\*\//g, '')
-    .replace(/\/\/.*/g, '')
-    .replace(/'(?:\\.|[^'\\])*'/g, "''")
-    .replace(/"(?:\\.|[^"\\])*"/g, '""');
+test('Player Legacy JS e Dynamic Renderer são 100% ES5 estritos (sem const/let/arrow/async/fetch/Promise)', () => {
+  for (const relPath of ['../public/player-legacy.js', '../public/dynamic-renderer.js']) {
+    const code = fs.readFileSync(path.join(__dirname, relPath), 'utf8');
+    const stripped = code
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/\/\/.*/g, '')
+      .replace(/'(?:\\.|[^'\\])*'/g, "''")
+      .replace(/"(?:\\.|[^"\\])*"/g, '""');
 
-  const forbidden = [
-    { name: 'const', re: /\bconst\s+/ },
-    { name: 'let', re: /\blet\s+/ },
-    { name: 'arrow function', re: /=>/ },
-    { name: 'async/await', re: /\b(async|await)\b/ },
-    { name: 'class', re: /\bclass\s+/ },
-    { name: 'template literal', re: /`/ },
-    { name: 'optional chaining', re: /\?\./ },
-    { name: 'nullish coalescing', re: /\?\?/ },
-    { name: 'fetch()', re: /\bfetch\s*\(/ },
-    { name: 'new Promise', re: /\bnew\s+Promise\b/ },
-  ];
+    const forbidden = [
+      { name: 'const', re: /\bconst\s+/ },
+      { name: 'let', re: /\blet\s+/ },
+      { name: 'arrow function', re: /=>/ },
+      { name: 'async/await', re: /\b(async|await)\b/ },
+      { name: 'class', re: /\bclass\s+/ },
+      { name: 'template literal', re: /`/ },
+      { name: 'optional chaining', re: /\?\./ },
+      { name: 'nullish coalescing', re: /\?\?/ },
+      { name: 'fetch()', re: /\bfetch\s*\(/ },
+      { name: 'new Promise', re: /\bnew\s+Promise\b/ },
+    ];
 
-  for (const rule of forbidden) {
-    assert.equal(rule.re.test(stripped), false, `Sintaxe ES6+ proibida encontrada em player-legacy.js: ${rule.name}`);
+    for (const rule of forbidden) {
+      assert.equal(rule.re.test(stripped), false, `Sintaxe ES6+ proibida encontrada em ${relPath}: ${rule.name}`);
+    }
   }
 });
 
-test('Bundle inicial do Player Web Legado é inferior a 150 KB compactados (gzip)', () => {
-  const files = ['public/player.html', 'public/player.css', 'public/player-legacy.js'];
+test('Bundle inicial do Player Web Legado (+ Dynamic Renderer) é inferior a 150 KB compactados (gzip)', () => {
+  const files = ['public/player.html', 'public/player.css', 'public/dynamic-renderer.js', 'public/player-legacy.js'];
   let totalGzip = 0;
   for (const f of files) {
     const buf = fs.readFileSync(path.join(__dirname, '..', f));
@@ -434,4 +436,126 @@ test('Comandos remotos via polling HTTP, Proof-of-Play com deduplicação, CSV e
   const blocked = await req('GET', `/api/playlist/${tvAId}`, { deviceToken: tvAToken });
   assert.equal(blocked.status, 401);
   assert.equal(blocked.json.revogado, true);
+});
+
+/* =========================================================
+   6. TELAS DINÂMICAS PERSONALIZÁVEIS & BANCO DE FRASES (STUDIO SANDRA)
+========================================================= */
+test('Modelo Studio Sandra Nascimento + 105 frases motivacionais cadastradas pelo seed', async () => {
+  const telas = await req('GET', '/api/telas-dinamicas', { token: adminToken });
+  assert.equal(telas.status, 200);
+  const studio = telas.json.find((t) => t.id === 'modelo-studio-sandra-motivacional');
+  assert.ok(studio, 'Modelo Studio Sandra Nascimento deve existir');
+  assert.equal(studio.tipo, 'motivacional');
+  assert.equal(studio.visual.bg_cor, '#050507');
+  assert.equal(studio.visual.cor_primaria, '#ec4899');
+  assert.equal(studio.visual.cor_texto, '#ffffff');
+  assert.equal(studio.eh_modelo, true);
+  assert.equal(studio.compartilhado, true);
+
+  const frases = await req('GET', '/api/frases?categoria_id=cat-motivacional-academia-feminina', { token: adminToken });
+  assert.equal(frases.status, 200);
+  assert.ok(frases.json.length >= 100, `Esperado >= 100 frases, encontrado ${frases.json.length}`);
+});
+
+test('Telas Dinâmicas: CRUD, clonagem multicliente, isolamento, URL externa segura, playlist dynamic_screen, ETag e exclusão limpa', async () => {
+  // 1. Re-habilitar token da TV A para testar entrega de playlist
+  const regen = await req('POST', `/api/tv/${tvAId}/regenerar-token`, { token: adminToken });
+  assert.equal(regen.status, 200);
+  tvAToken = regen.json.device_token;
+
+  // Desativar campanha emergencial criada no teste anterior para voltar ao modo normal
+  const camps = await req('GET', '/api/campanha', { token: adminToken });
+  for (const c of camps.json) {
+    if (c.emergencial) await req('PUT', `/api/campanha/${c.id}`, { token: adminToken, body: { ativo: false } });
+  }
+
+  // 2. Validação de URL externa maliciosa / SSRF bloqueada
+  const badUrl = await req('POST', '/api/telas-dinamicas', {
+    token: adminToken,
+    body: {
+      nome: 'SSRF Test',
+      tipo: 'pagina_externa',
+      empresa_id: empresaAId,
+      conteudo: { url_externa: 'http://127.0.0.1:3000/api/health' },
+    },
+  });
+  assert.equal(badUrl.status, 400);
+
+  // 3. Criar tela dinâmica promocional na Empresa Alpha com QR Code
+  const created = await req('POST', '/api/telas-dinamicas', {
+    token: adminToken,
+    body: {
+      nome: 'Promoção Alpha',
+      tipo: 'promocao',
+      empresa_id: empresaAId,
+      orientacao: 'horizontal',
+      duracao: 12,
+      visual: { bg_cor: '#000000', cor_primaria: '#ec4899', qr_url: 'https://samidia.studiosn.com.br', qr_label: 'Escaneie' },
+      conteudo: { produto: 'Plano VIP', preco_original: 'R$ 200', preco_promocional: 'R$ 150', selo: 'HOJE' },
+    },
+  });
+  assert.equal(created.status, 201);
+  const telaAlphaId = created.json.id;
+
+  // 4. Isolamento multicliente: Admin Beta NÃO pode editar nem excluir tela privada da Empresa Alpha
+  const idorEdit = await req('PUT', `/api/telas-dinamicas/${telaAlphaId}`, { token: adminBToken, body: { nome: 'Invadida' } });
+  assert.equal(idorEdit.status, 403);
+  const idorDel = await req('DELETE', `/api/telas-dinamicas/${telaAlphaId}`, { token: adminBToken });
+  assert.equal(idorDel.status, 403);
+
+  // 5. Admin Beta PODE clonar modelo compartilhado Studio Sandra para Empresa Beta sem alterar o original
+  const cloned = await req('POST', '/api/telas-dinamicas/modelo-studio-sandra-motivacional/duplicar', {
+    token: adminBToken,
+    body: { nome: 'Motivacional Beta' },
+  });
+  assert.equal(cloned.status, 201);
+  assert.equal(cloned.json.empresa_id, empresaBId);
+
+  // 6. Inserir tela dinâmica + modelo Studio Sandra na campanha da TV Alpha (intercalada com imagem/vídeo)
+  const add1 = await req('POST', `/api/telas-dinamicas/${telaAlphaId}/campanha/${campanhaAId}`, { token: adminToken, body: { duracao: 12 } });
+  assert.equal(add1.status, 201);
+  assert.equal(add1.json.tipo, 'dynamic_screen');
+
+  const add2 = await req('POST', `/api/telas-dinamicas/modelo-studio-sandra-motivacional/campanha/${campanhaAId}`, { token: adminToken, body: { duracao: 15 } });
+  assert.equal(add2.status, 201);
+
+  // 7. Playlist retorna dynamic_screen intercalada com 105 frases e QR SVG offline
+  const pl1 = await req('GET', `/api/playlist/${tvAId}`, { deviceToken: tvAToken });
+  assert.equal(pl1.status, 200);
+  const etagBefore = pl1.headers.get('etag');
+  const dynPromo = pl1.json.playlist.find((i) => i.tipo === 'dynamic_screen' && i.dynamic_screen.id === telaAlphaId);
+  const dynStudio = pl1.json.playlist.find((i) => i.tipo === 'dynamic_screen' && i.dynamic_screen.id === 'modelo-studio-sandra-motivacional');
+  assert.ok(dynPromo, 'Promoção dinâmica deve estar na playlist');
+  assert.ok(dynPromo.dynamic_screen.qr_svg.includes('<svg'), 'QR SVG offline deve ser gerado');
+  assert.ok(dynStudio && dynStudio.dynamic_screen.frases_lista.length >= 100, 'Frases motivacionais devem vir embarcadas para modo offline');
+
+  // 8. Atualização remota: editar tela incrementa versão e muda o ETag da playlist automaticamente
+  const upd = await req('PUT', `/api/telas-dinamicas/${telaAlphaId}`, {
+    token: adminToken,
+    body: { conteudo: { produto: 'Plano VIP Atualizado', preco_promocional: 'R$ 139' } },
+  });
+  assert.equal(upd.status, 200);
+  assert.equal(upd.json.versao, 2);
+
+  const pl2 = await req('GET', `/api/playlist/${tvAId}`, { deviceToken: tvAToken });
+  assert.notEqual(pl2.headers.get('etag'), etagBefore, 'ETag da playlist deve mudar após edição remota da tela');
+
+  // 9. Importação em massa de frases
+  const cat = await req('POST', '/api/frases/categorias', { token: adminToken, body: { nome: 'Frases Teste Lote' } });
+  assert.equal(cat.status, 201);
+  const bulk = await req('POST', '/api/frases', {
+    token: adminToken,
+    body: { categoria_id: cat.json.id, texto_lote: 'Frase um de teste\nFrase dois de teste\nFrase tres de teste' },
+  });
+  assert.equal(bulk.status, 201);
+  assert.equal(bulk.json.inseridas, 3);
+
+  // 10. Excluir tela dinâmica remove automaticamente referências nas playlists
+  const del = await req('DELETE', `/api/telas-dinamicas/${telaAlphaId}`, { token: adminToken });
+  assert.equal(del.status, 200);
+  assert.ok(del.json.referencias_removidas >= 1);
+
+  const pl3 = await req('GET', `/api/playlist/${tvAId}`, { deviceToken: tvAToken });
+  assert.equal(pl3.json.playlist.some((i) => i.dynamic_screen?.id === telaAlphaId), false);
 });

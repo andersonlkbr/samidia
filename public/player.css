@@ -706,3 +706,380 @@ video::-webkit-media-controls-enclosure {
   height: 90px;
   z-index: 9999;
 }
+
+/* =========================
+   TELAS DINÂMICAS PERSONALIZÁVEIS (ES5 / WebView Legacy Safe)
+========================= */
+.dyn-root {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  overflow: hidden;
+}
+
+.dyn-bg-img {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background-size: cover;
+  background-position: center;
+  z-index: 1;
+}
+
+.dyn-stage {
+  position: relative;
+  z-index: 5;
+  display: table;
+  width: 100%;
+  height: 100%;
+}
+
+.dyn-cell {
+  display: table-cell;
+  vertical-align: middle;
+}
+
+.dyn-deco-bar-top {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 8px;
+  z-index: 6;
+}
+
+.dyn-deco-bar-bottom {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  height: 8px;
+  z-index: 6;
+}
+
+.dyn-deco-corner-tl {
+  position: absolute;
+  top: 24px;
+  left: 24px;
+  width: 64px;
+  height: 64px;
+  border-top: 5px solid #ec4899;
+  border-left: 5px solid #ec4899;
+  z-index: 6;
+  opacity: 0.85;
+}
+
+.dyn-deco-corner-br {
+  position: absolute;
+  bottom: 24px;
+  right: 24px;
+  width: 64px;
+  height: 64px;
+  border-bottom: 5px solid #ec4899;
+  border-right: 5px solid #ec4899;
+  z-index: 6;
+  opacity: 0.85;
+}
+
+.dyn-deco-frame {
+  position: absolute;
+  top: 18px;
+  left: 18px;
+  right: 18px;
+  bottom: 18px;
+  border: 3px solid #ec4899;
+  border-radius: 16px;
+  z-index: 4;
+  opacity: 0.65;
+}
+
+.dyn-deco-dots {
+  position: absolute;
+  top: 22px;
+  right: 36px;
+  font-size: 26px;
+  z-index: 6;
+  opacity: 0.8;
+}
+
+.dyn-logo-wrap {
+  position: absolute;
+  z-index: 8;
+}
+.dyn-logo-topo_centro { top: 28px; left: 0; right: 0; text-align: center; }
+.dyn-logo-topo_esquerda { top: 28px; left: 36px; }
+.dyn-logo-topo_direita { top: 28px; right: 36px; }
+.dyn-logo-rodape_direita { bottom: 24px; right: 36px; }
+.dyn-logo-wrap img { max-width: 360px; height: auto; display: inline-block; }
+
+.dyn-mot-wrap {
+  max-width: 1120px;
+  margin: 72px auto 0 auto;
+}
+
+.dyn-mot-greeting {
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 2px;
+  margin-bottom: 18px;
+}
+
+.dyn-mot-divider {
+  width: 110px;
+  height: 5px;
+  border-radius: 3px;
+  margin: 0 auto 28px auto;
+}
+
+.dyn-mot-quote {
+  font-weight: 700;
+  line-height: 1.28;
+  text-shadow: 0 4px 20px rgba(0, 0, 0, 0.6);
+}
+
+.dyn-mot-author {
+  margin-top: 20px;
+  font-size: 24px;
+  font-weight: 600;
+}
+
+.dyn-mot-sub {
+  margin-top: 24px;
+  font-size: 20px;
+  letter-spacing: 1px;
+  opacity: 0.88;
+}
+
+.dyn-card-panel {
+  max-width: 1080px;
+  margin: 48px auto 0 auto;
+  background: rgba(15, 23, 42, 0.78);
+  border-radius: 18px;
+  padding: 40px 48px;
+  text-align: left;
+}
+
+.dyn-pill {
+  display: inline-block;
+  color: #ffffff;
+  font-size: 15px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 1.5px;
+  padding: 6px 16px;
+  border-radius: 999px;
+  margin-bottom: 16px;
+}
+
+.dyn-title {
+  font-weight: 800;
+  line-height: 1.15;
+}
+
+.dyn-sub {
+  font-size: 24px;
+  margin-top: 10px;
+  opacity: 0.9;
+}
+
+.dyn-body {
+  margin-top: 22px;
+  line-height: 1.48;
+  white-space: pre-wrap;
+}
+
+.dyn-highlight {
+  margin-top: 24px;
+  padding: 14px 20px;
+  border: 2px solid #3b82f6;
+  border-radius: 12px;
+  font-size: 22px;
+  font-weight: 700;
+}
+
+/* Aniversariantes */
+.dyn-bday-wrap {
+  max-width: 1120px;
+  margin: 40px auto 0 auto;
+}
+
+.dyn-bday-grid {
+  margin-top: 28px;
+  text-align: center;
+}
+
+.dyn-bday-card {
+  display: inline-block;
+  vertical-align: top;
+  width: 220px;
+  margin: 10px;
+  background: rgba(15, 23, 42, 0.78);
+  border: 2px solid #f472b6;
+  border-radius: 16px;
+  padding: 20px 16px;
+  text-align: center;
+}
+
+.dyn-bday-photo {
+  width: 86px;
+  height: 86px;
+  border-radius: 50%;
+  object-fit: cover;
+  margin-bottom: 12px;
+}
+
+.dyn-bday-avatar {
+  width: 82px;
+  height: 82px;
+  line-height: 82px;
+  border-radius: 50%;
+  font-size: 36px;
+  font-weight: 800;
+  color: #ffffff;
+  margin: 0 auto 12px auto;
+}
+
+.dyn-bday-name {
+  font-size: 22px;
+  font-weight: 700;
+}
+
+.dyn-bday-role {
+  font-size: 14px;
+  margin-top: 4px;
+}
+
+.dyn-bday-date {
+  display: inline-block;
+  margin-top: 10px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-size: 14px;
+  font-weight: 700;
+  color: #ffffff;
+}
+
+/* Promoção */
+.dyn-promo-table {
+  display: table;
+  width: 100%;
+  max-width: 1120px;
+  margin: 32px auto 0 auto;
+  text-align: left;
+}
+
+.dyn-promo-img-col {
+  display: table-cell;
+  width: 44%;
+  vertical-align: middle;
+  padding-right: 36px;
+  text-align: center;
+}
+
+.dyn-promo-img {
+  max-width: 100%;
+  max-height: 460px;
+  border-radius: 18px;
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.5);
+}
+
+.dyn-promo-info-col {
+  display: table-cell;
+  vertical-align: middle;
+}
+
+.dyn-promo-prices {
+  margin-top: 24px;
+}
+
+.dyn-price-old {
+  display: block;
+  font-size: 26px;
+  color: #94a3b8;
+  text-decoration: line-through;
+}
+
+.dyn-price-new {
+  display: block;
+  font-size: 74px;
+  font-weight: 900;
+  line-height: 1.05;
+}
+
+.dyn-promo-valid {
+  margin-top: 10px;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.dyn-promo-qr {
+  margin-top: 20px;
+}
+
+.dyn-qr-float {
+  position: absolute;
+  bottom: 24px;
+  right: 28px;
+  z-index: 9;
+  text-align: center;
+}
+
+.dyn-qr-box {
+  display: inline-block;
+  background: #ffffff;
+  padding: 8px;
+  border-radius: 12px;
+}
+
+.dyn-qr-box svg {
+  display: block;
+  width: 120px;
+  height: 120px;
+}
+
+.dyn-qr-lbl {
+  margin-top: 6px;
+  font-size: 13px;
+  font-weight: 700;
+  color: #e2e8f0;
+}
+
+/* Informações / Relógio / Contagem */
+.dyn-big-clock {
+  font-size: 110px;
+  font-weight: 900;
+  letter-spacing: 3px;
+  margin-top: 18px;
+  line-height: 1;
+}
+
+.dyn-big-date {
+  font-size: 32px;
+  font-weight: 600;
+  margin-top: 12px;
+}
+
+.dyn-countdown {
+  font-size: 76px;
+  font-weight: 900;
+  margin-top: 24px;
+  letter-spacing: 2px;
+}
+
+.dyn-info-temp {
+  font-size: 104px;
+  font-weight: 900;
+  margin-top: 16px;
+}
+
+.dyn-ext-wrap {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+}

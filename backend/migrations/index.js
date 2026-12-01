@@ -361,6 +361,90 @@ const migrations = [
       );
     },
   },
+  {
+    version: 4,
+    name: '004_telas_dinamicas',
+    up: async (db) => {
+      await db.runAsync(`
+        CREATE TABLE IF NOT EXISTS telas_dinamicas (
+          id TEXT PRIMARY KEY,
+          empresa_id TEXT REFERENCES empresas(id) ON DELETE CASCADE,
+          nome TEXT NOT NULL,
+          descricao TEXT,
+          tipo TEXT NOT NULL,
+          categoria TEXT DEFAULT 'Geral',
+          eh_modelo INTEGER DEFAULT 0,
+          compartilhado INTEGER DEFAULT 0,
+          orientacao TEXT DEFAULT 'horizontal',
+          duracao INTEGER DEFAULT 15,
+          ativo INTEGER DEFAULT 1,
+          data_inicio TEXT,
+          data_fim TEXT,
+          hora_inicio TEXT,
+          hora_fim TEXT,
+          dias_semana TEXT,
+          visual_json TEXT NOT NULL,
+          conteudo_json TEXT NOT NULL,
+          versao INTEGER DEFAULT 1,
+          criado_em INTEGER NOT NULL,
+          atualizado_em INTEGER NOT NULL
+        )
+      `);
+
+      await db.runAsync(`
+        CREATE TABLE IF NOT EXISTS tela_dinamica_tvs (
+          tela_id TEXT NOT NULL REFERENCES telas_dinamicas(id) ON DELETE CASCADE,
+          tv_id TEXT NOT NULL REFERENCES tvs(id) ON DELETE CASCADE,
+          PRIMARY KEY (tela_id, tv_id)
+        )
+      `);
+
+      await db.runAsync(`
+        CREATE TABLE IF NOT EXISTS frases_categorias (
+          id TEXT PRIMARY KEY,
+          empresa_id TEXT REFERENCES empresas(id) ON DELETE CASCADE,
+          nome TEXT NOT NULL,
+          descricao TEXT,
+          compartilhada INTEGER DEFAULT 0,
+          criado_em INTEGER NOT NULL
+        )
+      `);
+
+      await db.runAsync(`
+        CREATE TABLE IF NOT EXISTS frases (
+          id TEXT PRIMARY KEY,
+          categoria_id TEXT NOT NULL REFERENCES frases_categorias(id) ON DELETE CASCADE,
+          empresa_id TEXT REFERENCES empresas(id) ON DELETE CASCADE,
+          texto TEXT NOT NULL,
+          autor TEXT,
+          periodo_horario TEXT,
+          data_especifica TEXT,
+          compartilhada INTEGER DEFAULT 0,
+          ativo INTEGER DEFAULT 1,
+          ordem INTEGER DEFAULT 0,
+          criado_em INTEGER NOT NULL
+        )
+      `);
+
+      // Referência na tabela midias para o tipo 'dynamic_screen'
+      await safeAlter(db, 'ALTER TABLE midias ADD COLUMN tela_dinamica_id TEXT');
+
+      const indexes = [
+        'CREATE INDEX IF NOT EXISTS idx_telas_din_empresa ON telas_dinamicas(empresa_id)',
+        'CREATE INDEX IF NOT EXISTS idx_telas_din_tipo ON telas_dinamicas(tipo)',
+        'CREATE INDEX IF NOT EXISTS idx_frases_cat ON frases(categoria_id, ativo, ordem)',
+        'CREATE INDEX IF NOT EXISTS idx_frases_empresa ON frases(empresa_id)',
+        'CREATE INDEX IF NOT EXISTS idx_midias_tela_din ON midias(tela_dinamica_id)',
+      ];
+      for (const idx of indexes) {
+        await db.runAsync(idx);
+      }
+
+      // Seed inicial idempotente (Studio Sandra Nascimento + 105 frases + modelos prontos)
+      const { seedDynamicScreensData } = require('../data/studioSandraSeed');
+      await seedDynamicScreensData(db);
+    },
+  },
 ];
 
 async function runMigrations(db) {

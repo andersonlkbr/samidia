@@ -15,6 +15,7 @@ import {
   Eye,
   Clock,
   FolderOpen,
+  Sparkles,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { DndContext, closestCenter, KeyboardSensor, PointerSensor, useSensor, useSensors } from '@dnd-kit/core';
@@ -38,6 +39,7 @@ function SortableMediaItem({ midia, onToggle, onDelete, onPreview, onDurationCha
       );
     }
     if (midia.tipo === 'html') return <Code className="text-amber-400" size={22} />;
+    if (midia.tipo === 'dynamic_screen') return <Sparkles className="text-pink-400" size={22} />;
     return <FileText className="text-emerald-400" size={22} />;
   };
 
@@ -110,8 +112,9 @@ export default function CampanhaDetalhes() {
   const [todasTvs, setTodasTvs] = useState([]);
   const [grupos, setGrupos] = useState([]);
   const [biblioteca, setBiblioteca] = useState([]);
+  const [telasDinamicas, setTelasDinamicas] = useState([]);
 
-  const [tab, setTab] = useState('arquivo'); // arquivo | texto | biblioteca
+  const [tab, setTab] = useState('arquivo'); // arquivo | dinamica | texto | biblioteca
   const [isTvModalOpen, setIsTvModalOpen] = useState(false);
   const [selectedTvs, setSelectedTvs] = useState([]);
   const [selectedGrupo, setSelectedGrupo] = useState('');
@@ -204,6 +207,16 @@ export default function CampanhaDetalhes() {
       loadAll();
     } catch {
       toast.error('Erro ao reutilizar mídia');
+    }
+  };
+
+  const handleAddDynamicScreen = async (tela) => {
+    try {
+      await api.post(`/telas-dinamicas/${tela.id}/campanha/${id}`, { duracao: tela.duracao || 15 });
+      toast.success(`Tela dinâmica "${tela.nome}" adicionada à playlist!`);
+      loadAll();
+    } catch (err) {
+      toast.error(err.response?.data?.erro || 'Erro ao adicionar tela dinâmica');
     }
   };
 
@@ -351,7 +364,17 @@ export default function CampanhaDetalhes() {
         <div className="bg-slate-800 border border-slate-700 rounded-xl p-5 h-fit space-y-4">
           <div className="flex gap-1 bg-slate-900 p-1 rounded-lg text-xs">
             <button onClick={() => setTab('arquivo')} className={`flex-1 py-1.5 rounded ${tab === 'arquivo' ? 'bg-blue-600 text-white' : 'text-slate-400'}`}>Upload</button>
-            <button onClick={() => setTab('texto')} className={`flex-1 py-1.5 rounded ${tab === 'texto' ? 'bg-blue-600 text-white' : 'text-slate-400'}`}>Texto / HTML</button>
+            <button
+              onClick={async () => {
+                setTab('dinamica');
+                const res = await api.get('/telas-dinamicas');
+                setTelasDinamicas(res.data || []);
+              }}
+              className={`flex-1 py-1.5 rounded ${tab === 'dinamica' ? 'bg-pink-600 text-white' : 'text-slate-400'}`}
+            >
+              Dinâmica
+            </button>
+            <button onClick={() => setTab('texto')} className={`flex-1 py-1.5 rounded ${tab === 'texto' ? 'bg-blue-600 text-white' : 'text-slate-400'}`}>Texto</button>
             <button
               onClick={async () => {
                 setTab('biblioteca');
@@ -360,9 +383,31 @@ export default function CampanhaDetalhes() {
               }}
               className={`flex-1 py-1.5 rounded ${tab === 'biblioteca' ? 'bg-blue-600 text-white' : 'text-slate-400'}`}
             >
-              Biblioteca
+              Biblio.
             </button>
           </div>
+
+          {tab === 'dinamica' && (
+            <div className="space-y-2 max-h-96 overflow-y-auto">
+              <div className="flex justify-between items-center text-xs text-slate-400 mb-1">
+                <span>Selecione uma tela dinâmica:</span>
+                <button onClick={() => navigate('/telas-dinamicas')} className="text-pink-400 hover:underline">Gerenciar →</button>
+              </div>
+              {telasDinamicas.length === 0 ? (
+                <p className="text-xs text-slate-400 text-center py-6">Nenhuma tela dinâmica cadastrada.</p>
+              ) : (
+                telasDinamicas.map((t) => (
+                  <div key={t.id} className="flex items-center justify-between bg-slate-900 p-2.5 rounded-lg border border-slate-700 text-xs">
+                    <div className="truncate mr-2">
+                      <span className="text-slate-100 font-medium block truncate">{t.nome}</span>
+                      <span className="text-slate-400">{t.tipo} • {t.duracao}s {t.eh_modelo ? '• Modelo' : ''}</span>
+                    </div>
+                    <button onClick={() => handleAddDynamicScreen(t)} className="px-2.5 py-1 bg-pink-600 hover:bg-pink-700 text-white rounded text-xs shrink-0">+ Inserir</button>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
 
           {tab === 'arquivo' && (
             <form onSubmit={handleUpload} className="space-y-3 text-sm">

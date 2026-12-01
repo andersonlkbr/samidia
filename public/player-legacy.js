@@ -53,6 +53,7 @@
     ultimoErro: null,
     activeVideo: null,
     activeObjectUrl: null,
+    activeDynamicCleanup: null,
     preloadedImg: null,
     watchdogTimer: null,
     syncTimer: null,
@@ -173,6 +174,10 @@
   }
 
   function releaseActiveMedia() {
+    if (typeof state.activeDynamicCleanup === 'function') {
+      try { state.activeDynamicCleanup(); } catch (e) {}
+      state.activeDynamicCleanup = null;
+    }
     if (state.activeVideo) {
       try {
         state.activeVideo.onended = null;
@@ -609,6 +614,20 @@
       } else {
         tocar();
       }
+    }
+
+    if (item.tipo === 'dynamic_screen' && item.dynamic_screen && win.SAmidiaDynamicRenderer) {
+      try {
+        state.activeDynamicCleanup = win.SAmidiaDynamicRenderer.renderInto(conteudoEl, item.dynamic_screen, {
+          clima: state.clima,
+          config: state.config
+        });
+        preloadNextItem();
+        armWatchdog(durSec * 1000, onSuccessEnd);
+      } catch (e) {
+        onFail('Falha ao renderizar tela dinâmica');
+      }
+      return;
     }
 
     if (item.tipo === 'texto') {

@@ -1,5 +1,18 @@
 # Changelog — SAmídia
 
+## [3.2.0] — 2026-12-01
+
+### Novo Módulo: Telas Dinâmicas Personalizáveis + Banco de Frases
+- **Migration `004_telas_dinamicas`:** tabelas `telas_dinamicas`, `tela_dinamica_tvs`, `frases_categorias`, `frases` e coluna `midias.tela_dinamica_id` (100% compatível com dados existentes).
+- **Seed inicial:** modelo compartilhável *Tela Motivacional — Studio Sandra Nascimento* (preto, rosa pink, branco) + **105 frases motivacionais** femininas de academia + modelos prontos de Comunicado, Aniversariantes, Promoção com QR Code e Informações Gerais.
+- **Editor Visual (`/admin/telas-dinamicas`):** upload seguro de logomarca/fundo/foto, cores/gradientes, tipografia, margens de segurança, decorações, orientação 16:9 e 9:16, prévia em tempo real + tela cheia, agendamento, vinculação a TVs/playlists e Banco de Frases com importação em massa.
+- **Player Web (Moderno + ES5 Legado) & Android:** novo renderizador extensível `public/dynamic-renderer.js` (100% ES5), suporte nativo ao tipo `dynamic_screen` intercalado nas playlists, saudação automática por horário (`America/Fortaleza`), 6 modos de rotação de frases offline, QR SVG offline (`qrcode`) e atualização remota automática por `ETag`/versionamento.
+
+## [3.1.0] — 2026-12-01
+
+### Clima Broadcast
+- Novo layout de clima estilo TV broadcast com ícones SVG vetoriais, tema dinâmico (sol, nublado, chuva, noite), sensação térmica, mínima/máxima, umidade, vento, probabilidade de chuva, índice UV, nascer/pôr do sol e previsão de 4 dias.
+
 ## [3.0.0] — 2026-12-01
 
 ### Segurança & Auditoria (Bugs Críticos Corrigidos)

@@ -61,6 +61,7 @@
     activeVideo: null,
     activeMediaEl: null,
     activeObjectUrl: null,
+    activeDynamicCleanup: null,
     watchdogTimer: null,
     syncTimer: null,
     heartbeatTimer: null,
@@ -227,6 +228,10 @@
   }
 
   function releaseActiveMedia() {
+    if (typeof state.activeDynamicCleanup === 'function') {
+      try { state.activeDynamicCleanup(); } catch {}
+      state.activeDynamicCleanup = null;
+    }
     if (state.activeVideo) {
       try {
         state.activeVideo.onended = null;
@@ -355,11 +360,18 @@
         const isFirstLoad = state.activePlaylist.length === 0;
         const prevStatus = state.statusPlayer;
 
-        // Baixar conteúdos da NOVA playlist em background SEM interromper a playlist atual!
+        // Baixar conteúdos da NOVA playlist + assets das telas dinâmicas em background SEM interromper a playlist atual!
         state.statusPlayer = 'sincronizando';
         state.progressoSync = 0;
 
         const mediaItems = data.playlist.filter((i) => (i.tipo === 'imagem' || i.tipo === 'video') && i.url && i.id !== 'fallback');
+        const dynAssetUrls = [];
+        data.playlist.forEach((i) => {
+          if (i.tipo === 'dynamic_screen' && Array.isArray(i.cache_assets)) {
+            i.cache_assets.forEach((u) => { if (u) dynAssetUrls.push(u); });
+          }
+        });
+        const totalToDownload = mediaItems.length + dynAssetUrls.length;
         let downloaded = 0;
         let failedCount = 0;
 
@@ -368,7 +380,12 @@
           const ok = await cacheMediaUrl(item.url, item.sha256);
           if (!ok) failedCount++;
           downloaded++;
-          state.progressoSync = Math.round((downloaded / Math.max(1, mediaItems.length)) * 100);
+          state.progressoSync = Math.round((downloaded / Math.max(1, totalToDownload)) * 100);
+        }
+        for (let j = 0; j < dynAssetUrls.length; j++) {
+          await cacheMediaUrl(dynAssetUrls[j], null);
+          downloaded++;
+          state.progressoSync = Math.round((downloaded / Math.max(1, totalToDownload)) * 100);
         }
 
         // Ativação atômica: não substitui uma playlist funcional por uma completamente quebrada
@@ -396,8 +413,13 @@
 
         applyLayoutConfig();
 
-        // Limpa mídias órfãs protegendo todas as mídias ativas
-        cleanupOrphanMedia(state.activePlaylist.map((p) => p.url));
+        // Limpa mídias órfãs protegendo todas as mídias ativas e assets de telas dinâmicas
+        const activeAssetList = [];
+        state.activePlaylist.forEach((p) => {
+          if (p.url) activeAssetList.push(p.url);
+          if (Array.isArray(p.cache_assets)) activeAssetList.push(...p.cache_assets);
+        });
+        cleanupOrphanMedia(activeAssetList);
 
         if (isFirstLoad || forceStart || !state.watchdogTimer) {
           state.indice = 0;
@@ -681,6 +703,20 @@
         tocar();
       }
     };
+
+    if (item.tipo === 'dynamic_screen' && item.dynamic_screen && window.SAmidiaDynamicRenderer) {
+      try {
+        state.activeDynamicCleanup = window.SAmidiaDynamicRenderer.renderInto(conteudoEl, item.dynamic_screen, {
+          clima: state.clima,
+          config: state.config,
+        });
+        conteudoEl.style.opacity = '1';
+        armWatchdog(durSec * 1000, finishSuccess);
+      } catch (e) {
+        finishError('Falha ao renderizar tela dinâmica');
+      }
+      return;
+    }
 
     if (item.tipo === 'texto') {
       conteudoEl.innerHTML = `
