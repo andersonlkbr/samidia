@@ -143,9 +143,10 @@ router.get('/:tv', autenticarDispositivo, async (req, res) => {
 
   try {
     const tvRow = await db.getAsync(
-      `SELECT id, empresa_id, nome, cidade, estado, orientacao, resolucao, modo_exibicao, rotacao,
+      `SELECT id, empresa_id, nome, cidade, estado, regiao, orientacao, resolucao, modo_exibicao, rotacao,
               timezone, heartbeat_interval, sync_interval, perfil_video,
               noticias_frequencia, clima_frequencia, noticias_duracao, clima_duracao,
+              noticias_escopo, noticias_feeds,
               exibir_noticias, exibir_clima, exibir_relogio, ticker_texto,
               tela_contingencia_texto, tema_cor, tema_texto, logo, volume
        FROM tvs WHERE id = ?`,
@@ -306,10 +307,17 @@ router.get('/:tv', autenticarDispositivo, async (req, res) => {
       });
     }
 
+    const feedsHash = tvRow?.noticias_feeds
+      ? crypto.createHash('sha1').update(String(tvRow.noticias_feeds)).digest('hex').slice(0, 8)
+      : '';
+
     const config = {
       nome_tela: tvRow?.nome || 'SAmídia',
       cidade: tvRow?.cidade || 'Porteiras',
       estado: tvRow?.estado || 'CE',
+      regiao: tvRow?.regiao || '',
+      noticias_escopo: tvRow?.noticias_escopo || 'auto',
+      noticias_feeds_hash: feedsHash,
       orientacao: tvRow?.orientacao || 'horizontal',
       resolucao: tvRow?.resolucao || '1920x1080',
       modo_exibicao: tvRow?.modo_exibicao || 'cover',

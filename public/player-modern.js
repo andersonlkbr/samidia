@@ -428,6 +428,7 @@
       }
 
       syncNoticias();
+      syncClima();
       scheduleNextSync();
     } catch (err) {
       state.backoffMs = Math.min(120000, state.backoffMs * 2);
@@ -468,7 +469,8 @@
           const extras = [];
           if (c.sensacao !== undefined && c.sensacao !== null) extras.push(`Sensação ${c.sensacao}°`);
           if (c.umidade !== undefined && c.umidade !== null) extras.push(`💧 ${c.umidade}%`);
-          rodapeDirEl.textContent = `${c.cidade} ${c.temperatura}°C${extras.length ? ' • ' + extras.join(' • ') : ''}`;
+          const localStr = `${c.cidade}${c.estado ? '/' + c.estado : ''}`;
+          rodapeDirEl.textContent = `${localStr} ${c.temperatura}°C${extras.length ? ' • ' + extras.join(' • ') : ''}`;
           return;
         }
       }
@@ -806,11 +808,15 @@
     clearWatchdog();
     const n = state.noticias[Math.floor(Math.random() * state.noticias.length)];
     state.midiaAtual = `Notícia: ${n.titulo}`;
+    const fonteBase = n.fonte || 'Últimas Notícias';
+    const badgeTxt = n.regiao_label && !fonteBase.toLowerCase().includes(String(n.regiao_label).toLowerCase())
+      ? `${fonteBase} • ${n.regiao_label}`
+      : fonteBase;
     conteudoEl.innerHTML = `
       <div class="noticia-full">
         <img class="noticia-img" src="${escapeHtml(n.imagem || '/img/fallback.jpg')}" alt="" />
         <div class="noticia-overlay">
-          <div class="noticia-badge">${escapeHtml(n.fonte || 'Últimas Notícias')}</div>
+          <div class="noticia-badge">${escapeHtml(badgeTxt)}</div>
           <div class="noticia-titulo">${escapeHtml(n.titulo)}</div>
           ${n.resumo ? `<div class="noticia-resumo">${escapeHtml(n.resumo)}</div>` : ''}
         </div>
@@ -912,7 +918,7 @@
     conteudoEl.innerHTML = `
       <div class="clima-full ${themeCls}"><div class="clima-center"><div class="clima-card">
         <div class="clima-header">
-          <div class="clima-header-left"><span class="clima-badge">Previsão do Tempo</span></div>
+          <div class="clima-header-left"><span class="clima-badge">Previsão do Tempo${c.regiao ? ' • ' + escapeHtml(c.regiao) : ''}</span></div>
           <div class="clima-header-right"><span class="clima-sun-times">${sunTimes}</span></div>
         </div>
         <div class="clima-hero">

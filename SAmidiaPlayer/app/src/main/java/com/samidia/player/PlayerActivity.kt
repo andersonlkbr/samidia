@@ -250,6 +250,7 @@ class PlayerActivity : AppCompatActivity() {
                     syncProgress = 100
                     lastError = null
                     applyConfig()
+                    fetchWeather()
                     if (wasEmpty || forceRestart) {
                         currentIndex = 0
                         playNext()
@@ -489,9 +490,11 @@ class PlayerActivity : AppCompatActivity() {
                 if (conn.responseCode == 200) {
                     val c = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
                     val cidade = c.optString("cidade", "")
+                    val uf = c.optString("estado", "")
                     if (cidade.isNotEmpty()) {
                         val temp = c.optInt("temperatura")
-                        runOnUiThread { tvWeather.text = "$cidade ${temp}°C" }
+                        val local = if (uf.isNotEmpty()) "$cidade/$uf" else cidade
+                        runOnUiThread { tvWeather.text = "$local ${temp}°C" }
                     }
                 }
             } catch (_: Exception) {}

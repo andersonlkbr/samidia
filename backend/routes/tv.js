@@ -12,6 +12,19 @@ const {
   podeAcessarEmpresa,
 } = require('../middleware/auth');
 const { createRateLimiter, registrarAuditoria } = require('../middleware/security');
+const { getDefaultTimezoneForUf, listarEstados } = require('../data/regioesBrasil');
+const { isSafeExternalFeedUrl } = require('./noticias');
+
+const ESCOPOS_NOTICIAS = new Set(['auto', 'estado', 'cidade', 'nacional', 'personalizado']);
+
+function sanitizeFeedsText(raw) {
+  if (!raw) return '';
+  const list = Array.isArray(raw) ? raw : String(raw).split(/[\n,;]+/);
+  return list
+    .map((s) => String(s || '').trim())
+    .filter((u) => isSafeExternalFeedUrl(u))
+    .join('\n');
+}
 
 const CURRENT_PLAYER_VERSION = '3.0.0';
 
@@ -135,6 +148,13 @@ router.post('/:tvId/comando/:cmdId/ack', autenticarDispositivo, async (req, res)
     console.error('Erro ack comando:', err);
     res.status(500).json({ erro: 'Erro ao confirmar comando' });
   }
+});
+
+/* =========================
+   ESTADOS / REGIÕES BRASILEIRAS
+========================= */
+router.get('/regioes/estados', autenticar, (req, res) => {
+  res.json(listarEstados());
 });
 
 /* =========================
@@ -321,7 +341,18 @@ router.get('/:id', autenticar, async (req, res) => {
 
 // POST / - Criar TV
 router.post('/', autenticar, async (req, res) => {
-  const { nome, cidade, estado, empresa_id, orientacao, resolucao, timezone } = req.body || {};
+  const {
+    nome,
+    cidade,
+    estado,
+    regiao,
+    noticias_escopo,
+    noticias_feeds,
+    empresa_id,
+    orientacao,
+    resolucao,
+    timezone,
+  } = req.body || {};
   const targetEmpresa =
     req.usuario.role === 'super_admin' ? empresa_id || req.usuario.empresa_id : req.usuario.empresa_id;
 
@@ -333,28 +364,36 @@ router.post('/', autenticar, async (req, res) => {
     const id = uuidv4();
     const pin = await gerarPinUnico();
     const deviceToken = gerarDeviceToken();
+    const ufFinal = estado ? String(estado).trim().toUpperCase().slice(0, 2) : null;
+    const tzFinal = timezone || getDefaultTimezoneForUf(ufFinal);
+    const escopoFinal = ESCOPOS_NOTICIAS.has(noticias_escopo) ? noticias_escopo : 'auto';
+    const feedsFinal = sanitizeFeedsText(noticias_feeds);
 
     await db.runAsync(
       `INSERT INTO tvs (
-        id, empresa_id, nome, cidade, estado, pin, device_token, token_revogado,
+        id, empresa_id, nome, cidade, estado, regiao, noticias_escopo, noticias_feeds,
+        pin, device_token, token_revogado,
         orientacao, resolucao, timezone, status_player,
         noticias_frequencia, clima_frequencia, noticias_duracao, clima_duracao
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 'aguardando', 2, 4, 10, 9)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 'aguardando', 2, 4, 10, 9)`,
       [
         id,
         targetEmpresa,
         String(nome).trim(),
-        cidade || null,
-        estado ? String(estado).toUpperCase().slice(0, 2) : null,
+        cidade ? String(cidade).trim() : null,
+        ufFinal,
+        regiao ? String(regiao).trim() : null,
+        escopoFinal,
+        feedsFinal || null,
         pin,
         deviceToken,
         orientacao || 'horizontal',
         resolucao || '1920x1080',
-        timezone || 'America/Sao_Paulo',
+        tzFinal,
       ]
     );
 
-    registrarAuditoria(db, req, 'criar_tv', 'tv', id, { nome });
+    registrarAuditoria(db, req, 'criar_tv', 'tv', id, { nome, cidade: cidade || null, estado: ufFinal });
     res.status(201).json({
       id,
       pin,
@@ -382,6 +421,9 @@ router.put('/:id', autenticar, async (req, res) => {
       'nome',
       'cidade',
       'estado',
+      'regiao',
+      'noticias_escopo',
+      'noticias_feeds',
       'orientacao',
       'resolucao',
       'modo_exibicao',
@@ -395,8 +437,18 @@ router.put('/:id', autenticar, async (req, res) => {
     const params = [];
     for (const field of allowedFields) {
       if (req.body[field] !== undefined) {
+        let val = req.body[field];
+        if (field === 'estado') {
+          val = val ? String(val).trim().toUpperCase().slice(0, 2) : null;
+        } else if (field === 'cidade' || field === 'regiao') {
+          val = val ? String(val).trim() : null;
+        } else if (field === 'noticias_escopo') {
+          val = ESCOPOS_NOTICIAS.has(val) ? val : 'auto';
+        } else if (field === 'noticias_feeds') {
+          val = sanitizeFeedsText(val) || null;
+        }
         updates.push(`${field} = ?`);
-        params.push(field === 'estado' && req.body[field] ? String(req.body[field]).toUpperCase().slice(0, 2) : req.body[field]);
+        params.push(val);
       }
     }
 
@@ -451,6 +503,11 @@ router.put('/:id/config', autenticar, async (req, res) => {
     }
 
     const allowed = [
+      'cidade',
+      'estado',
+      'regiao',
+      'noticias_escopo',
+      'noticias_feeds',
       'noticias_frequencia',
       'clima_frequencia',
       'noticias_duracao',
@@ -482,6 +539,14 @@ router.put('/:id/config', autenticar, async (req, res) => {
         let val = req.body[key];
         if (['exibir_noticias', 'exibir_clima', 'exibir_relogio'].includes(key)) {
           val = val ? 1 : 0;
+        } else if (key === 'estado') {
+          val = val ? String(val).trim().toUpperCase().slice(0, 2) : null;
+        } else if (key === 'cidade' || key === 'regiao') {
+          val = val ? String(val).trim() : null;
+        } else if (key === 'noticias_escopo') {
+          val = ESCOPOS_NOTICIAS.has(val) ? val : 'auto';
+        } else if (key === 'noticias_feeds') {
+          val = sanitizeFeedsText(val) || null;
         }
         params.push(val);
       }
@@ -510,6 +575,11 @@ router.get('/:id/config', autenticar, async (req, res) => {
       return res.status(403).json({ erro: 'Sem permissão' });
     }
     res.json({
+      cidade: tv.cidade || '',
+      estado: tv.estado || '',
+      regiao: tv.regiao || '',
+      noticias_escopo: tv.noticias_escopo || 'auto',
+      noticias_feeds: tv.noticias_feeds || '',
       noticias_frequencia: tv.noticias_frequencia,
       clima_frequencia: tv.clima_frequencia,
       noticias_duracao: tv.noticias_duracao,

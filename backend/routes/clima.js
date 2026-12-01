@@ -2,6 +2,11 @@ const express = require('express');
 const router = express.Router();
 const fetch = require('node-fetch');
 const db = require('../database');
+const {
+  getEstadoInfo,
+  getDefaultTimezoneForUf,
+  normalizeText,
+} = require('../data/regioesBrasil');
 
 const OPENWEATHER_URL = 'https://api.openweathermap.org/data/2.5';
 const cacheClima = {};
@@ -74,22 +79,33 @@ async function fetchJsonWithTimeout(url, timeoutMs = 6000) {
   }
 }
 
-async function fetchOpenWeather(cidade, estado, apiKey) {
+async function fetchOpenWeather(cidade, estadoInfo, regiaoCustom, apiKey) {
   if (!apiKey) return null;
-  const q = encodeURIComponent(`${cidade},BR`);
-  const atualRes = await fetchJsonWithTimeout(
-    `${OPENWEATHER_URL}/weather?q=${q}&appid=${apiKey}&units=metric&lang=pt_br`
-  );
-  if (!atualRes.ok || Number(atualRes.data?.cod) !== 200) return null;
+  const uf = estadoInfo ? estadoInfo.uf : '';
+  const queries = uf ? [`${cidade},${uf},BR`, `${cidade},BR`] : [`${cidade},BR`];
 
-  const atual = atualRes.data;
+  let atual = null;
+  let matchedQuery = null;
+  for (const rawQ of queries) {
+    const q = encodeURIComponent(rawQ);
+    const atualRes = await fetchJsonWithTimeout(
+      `${OPENWEATHER_URL}/weather?q=${q}&appid=${apiKey}&units=metric&lang=pt_br`
+    );
+    if (atualRes.ok && Number(atualRes.data?.cod) === 200) {
+      atual = atualRes.data;
+      matchedQuery = q;
+      break;
+    }
+  }
+  if (!atual) return null;
+
   const tzOffset = Number(atual.timezone) || -10800;
   let previsao = [];
   let chanceChuvaHoje = 0;
 
   try {
     const prevRes = await fetchJsonWithTimeout(
-      `${OPENWEATHER_URL}/forecast?q=${q}&appid=${apiKey}&units=metric&lang=pt_br`
+      `${OPENWEATHER_URL}/forecast?q=${matchedQuery}&appid=${apiKey}&units=metric&lang=pt_br`
     );
     if (prevRes.ok && String(prevRes.data?.cod) === '200') {
       const dias = {};
@@ -125,14 +141,18 @@ async function fetchOpenWeather(cidade, estado, apiKey) {
   } catch (_) {}
 
   const nowSec = Math.floor(Date.now() / 1000);
-  const isDay = atual.sys?.sunrise && atual.sys?.sunset
-    ? nowSec >= atual.sys.sunrise && nowSec <= atual.sys.sunset
-    : true;
+  const isDay =
+    atual.sys?.sunrise && atual.sys?.sunset
+      ? nowSec >= atual.sys.sunrise && nowSec <= atual.sys.sunset
+      : true;
 
   return {
     fonte: 'openweather',
-    cidade: atual.name,
-    estado,
+    cidade: atual.name || cidade,
+    cidade_configurada: cidade,
+    estado: uf || null,
+    estado_nome: estadoInfo?.nome || null,
+    regiao: regiaoCustom || estadoInfo?.regiao || null,
     pais: atual.sys?.country || 'BR',
     temperatura: Math.round(atual.main.temp),
     sensacao: Math.round(atual.main.feels_like ?? atual.main.temp),
@@ -154,30 +174,59 @@ async function fetchOpenWeather(cidade, estado, apiKey) {
   };
 }
 
-async function fetchOpenMeteo(cidade, estado) {
-  const geoKey = `${cidade.toLowerCase()}-${estado.toLowerCase()}`;
-  let coords = geoCache[geoKey];
+async function resolveGeoCoords(cidade, estadoInfo) {
+  const uf = estadoInfo ? estadoInfo.uf : '';
+  const geoKey = `${normalizeText(cidade)}|${uf}`;
+  if (geoCache[geoKey]) return geoCache[geoKey];
 
-  if (!coords) {
+  const trySearch = async (searchName) => {
     const geoRes = await fetchJsonWithTimeout(
-      `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(cidade)}&count=5&language=pt&format=json`
+      `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(searchName)}&count=20&language=pt&format=json`
     );
-    if (!geoRes.ok || !geoRes.data?.results?.length) return null;
-    const match =
-      geoRes.data.results.find((r) => r.country_code === 'BR') || geoRes.data.results[0];
-    coords = {
-      lat: match.latitude,
-      lon: match.longitude,
-      nome: match.name || cidade,
-    };
-    geoCache[geoKey] = coords;
-  }
+    if (!geoRes.ok || !Array.isArray(geoRes.data?.results) || !geoRes.data.results.length) {
+      return null;
+    }
+    const brResults = geoRes.data.results.filter((r) => r.country_code === 'BR');
+    const pool = brResults.length ? brResults : geoRes.data.results;
 
+    if (estadoInfo) {
+      const targetAdmin = normalizeText(estadoInfo.nome);
+      const exactState = pool.find((r) => {
+        const a1 = normalizeText(r.admin1 || '');
+        return a1 === targetAdmin || a1.includes(targetAdmin) || targetAdmin.includes(a1);
+      });
+      if (exactState) return exactState;
+    }
+    return pool[0];
+  };
+
+  let match = await trySearch(cidade);
+  if (!match && estadoInfo && estadoInfo.capital && normalizeText(cidade) !== normalizeText(estadoInfo.capital)) {
+    match = await trySearch(estadoInfo.capital);
+  }
+  if (!match) return null;
+
+  const coords = {
+    lat: match.latitude,
+    lon: match.longitude,
+    nome: match.name || cidade,
+    admin1: match.admin1 || estadoInfo?.nome || null,
+    timezone: match.timezone || (estadoInfo ? estadoInfo.timezone : 'America/Fortaleza'),
+  };
+  geoCache[geoKey] = coords;
+  return coords;
+}
+
+async function fetchOpenMeteo(cidade, estadoInfo, regiaoCustom, tzOverride) {
+  const coords = await resolveGeoCoords(cidade, estadoInfo);
+  if (!coords) return null;
+
+  const tz = tzOverride || coords.timezone || getDefaultTimezoneForUf(estadoInfo?.uf);
   const wUrl =
     `https://api.open-meteo.com/v1/forecast?latitude=${coords.lat}&longitude=${coords.lon}` +
     `&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,weather_code,wind_speed_10m` +
     `&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,uv_index_max,precipitation_probability_max` +
-    `&timezone=America%2FSao_Paulo&forecast_days=5`;
+    `&timezone=${encodeURIComponent(tz)}&forecast_days=5`;
 
   const wRes = await fetchJsonWithTimeout(wUrl);
   if (!wRes.ok || !wRes.data?.current) return null;
@@ -211,7 +260,11 @@ async function fetchOpenMeteo(cidade, estado) {
   return {
     fonte: 'open-meteo',
     cidade: coords.nome,
-    estado,
+    cidade_configurada: cidade,
+    estado: estadoInfo?.uf || null,
+    estado_nome: estadoInfo?.nome || coords.admin1 || null,
+    regiao: regiaoCustom || estadoInfo?.regiao || null,
+    timezone: tz,
     pais: 'BR',
     temperatura: Math.round(cur.temperature_2m),
     sensacao: Math.round(cur.apparent_temperature ?? cur.temperature_2m),
@@ -233,47 +286,100 @@ async function fetchOpenMeteo(cidade, estado) {
   };
 }
 
+async function buscarClimaRegional({ cidade, estado, regiao, timezone, forceRefresh = false }) {
+  const estadoInfo = getEstadoInfo(estado);
+  const uf = estadoInfo ? estadoInfo.uf : String(estado || '').trim().toUpperCase().slice(0, 2);
+  const cidadeFinal = String(cidade || estadoInfo?.capital || 'Porteiras').trim();
+  const regiaoCustom = regiao ? String(regiao).trim() : null;
+  const cacheKey = `${normalizeText(cidadeFinal)}|${uf}|${normalizeText(regiaoCustom || '')}`;
+  const agora = Date.now();
+
+  if (!forceRefresh && cacheClima[cacheKey] && agora - cacheClima[cacheKey].timestamp < CACHE_TTL) {
+    return cacheClima[cacheKey].data;
+  }
+
+  const apiKey = process.env.OPENWEATHER_API_KEY || '';
+  let resposta = null;
+
+  if (apiKey) {
+    try {
+      resposta = await fetchOpenWeather(cidadeFinal, estadoInfo, regiaoCustom, apiKey);
+    } catch (_) {}
+  }
+
+  if (!resposta) {
+    try {
+      resposta = await fetchOpenMeteo(cidadeFinal, estadoInfo, regiaoCustom, timezone || null);
+    } catch (_) {}
+  }
+
+  if (resposta) {
+    cacheClima[cacheKey] = { data: resposta, timestamp: agora };
+    return resposta;
+  }
+
+  if (cacheClima[cacheKey]) {
+    return { ...cacheClima[cacheKey].data, stale: true };
+  }
+
+  return null;
+}
+
+// Prévia de clima por cidade/estado (usado no teste rápido do painel)
+router.get('/preview/local', async (req, res) => {
+  try {
+    const cidade = String(req.query.cidade || '').trim();
+    const estado = String(req.query.estado || '').trim();
+    const regiao = String(req.query.regiao || '').trim();
+    const timezone = String(req.query.timezone || '').trim();
+    const refresh = req.query.refresh === '1' || req.query.refresh === 'true';
+
+    const data = await buscarClimaRegional({
+      cidade: cidade || 'Porteiras',
+      estado: estado || 'CE',
+      regiao: regiao || null,
+      timezone: timezone || null,
+      forceRefresh: refresh,
+    });
+    if (!data) {
+      return res.status(503).json({ erro: 'Não foi possível consultar o clima para esta região' });
+    }
+    res.json(data);
+  } catch (err) {
+    console.error('Erro clima preview:', err.message);
+    res.status(503).json({ erro: 'Serviço de clima indisponível' });
+  }
+});
+
+// GET /api/clima/:tvId — Clima específico pela região da TV
 router.get('/:tvId', async (req, res) => {
   const { tvId } = req.params;
+  const refresh = req.query.refresh === '1' || req.query.refresh === 'true';
 
   try {
-    const tv = await db.getAsync('SELECT cidade, estado FROM tvs WHERE id = ?', [tvId]);
+    const tv = await db.getAsync(
+      'SELECT cidade, estado, regiao, timezone FROM tvs WHERE id = ?',
+      [tvId]
+    );
     const cfgRow = await db.getAsync("SELECT valor_json FROM configuracoes_sistema WHERE chave = 'geral'");
     const cfg = cfgRow ? JSON.parse(cfgRow.valor_json) : {};
 
-    const cidade = (tv?.cidade || cfg.clima_cidade_padrao || 'Porteiras').trim();
-    const estado = (tv?.estado || cfg.clima_estado_padrao || 'CE').trim();
-    const cacheKey = `${cidade.toLowerCase()}-${estado.toLowerCase()}`;
-    const agora = Date.now();
+    const estadoRaw = (tv?.estado || cfg.clima_estado_padrao || 'CE').trim();
+    const estadoInfo = getEstadoInfo(estadoRaw);
+    const cidade = (tv?.cidade || estadoInfo?.capital || cfg.clima_cidade_padrao || 'Porteiras').trim();
+    const regiao = tv?.regiao ? String(tv.regiao).trim() : null;
 
-    if (cacheClima[cacheKey] && agora - cacheClima[cacheKey].timestamp < CACHE_TTL) {
-      res.setHeader('Cache-Control', 'public, max-age=300');
-      return res.json(cacheClima[cacheKey].data);
-    }
-
-    const apiKey = process.env.OPENWEATHER_API_KEY || '';
-    let resposta = null;
-
-    if (apiKey) {
-      try {
-        resposta = await fetchOpenWeather(cidade, estado, apiKey);
-      } catch (_) {}
-    }
-
-    if (!resposta) {
-      try {
-        resposta = await fetchOpenMeteo(cidade, estado);
-      } catch (_) {}
-    }
+    const resposta = await buscarClimaRegional({
+      cidade,
+      estado: estadoRaw,
+      regiao,
+      timezone: tv?.timezone || null,
+      forceRefresh: refresh,
+    });
 
     if (resposta) {
-      cacheClima[cacheKey] = { data: resposta, timestamp: agora };
-      res.setHeader('Cache-Control', 'public, max-age=300');
+      res.setHeader('Cache-Control', refresh ? 'no-cache' : 'public, max-age=300');
       return res.json(resposta);
-    }
-
-    if (cacheClima[cacheKey]) {
-      return res.json({ ...cacheClima[cacheKey].data, stale: true });
     }
 
     return res.status(503).json({ erro: 'Serviço de clima temporariamente indisponível' });
@@ -284,3 +390,4 @@ router.get('/:tvId', async (req, res) => {
 });
 
 module.exports = router;
+module.exports.buscarClimaRegional = buscarClimaRegional;

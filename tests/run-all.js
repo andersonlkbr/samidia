@@ -559,3 +559,84 @@ test('Telas Dinâmicas: CRUD, clonagem multicliente, isolamento, URL externa seg
   const pl3 = await req('GET', `/api/playlist/${tvAId}`, { deviceToken: tvAToken });
   assert.equal(pl3.json.playlist.some((i) => i.dynamic_screen?.id === telaAlphaId), false);
 });
+
+/* =========================================================
+   10. CLIMA E NOTÍCIAS PELA REGIÃO DE CADA TV
+========================================================= */
+test('Clima e Notícias pela região de cada TV: 27 UFs, plano de feeds por estado/cidade, SSRF e ETag da playlist', async () => {
+  const { ESTADOS_BRASIL, getEstadoInfo, getDefaultTimezoneForUf } = require('../backend/data/regioesBrasil');
+  const { buildRegionalFeedPlan, isSafeExternalFeedUrl } = require('../backend/routes/noticias');
+
+  // 1. Todos os 27 estados mapeados com feed oficial G1 e fuso horário válido
+  assert.equal(Object.keys(ESTADOS_BRASIL).length, 27);
+  assert.equal(getEstadoInfo('CE').nome, 'Ceará');
+  assert.equal(getEstadoInfo('São Paulo').uf, 'SP');
+  assert.equal(getDefaultTimezoneForUf('AM'), 'America/Manaus');
+  assert.equal(getDefaultTimezoneForUf('AC'), 'America/Rio_Branco');
+  assert.equal(getDefaultTimezoneForUf('CE'), 'America/Fortaleza');
+
+  // 2. Endpoint autenticado /api/tv/regioes/estados retorna 27 UFs
+  const estRes = await req('GET', '/api/tv/regioes/estados', { token: adminToken });
+  assert.equal(estRes.status, 200);
+  assert.equal(estRes.json.length, 27);
+
+  // 3. Plano de feeds difere por região da TV (CE vs SP vs modo cidade vs personalizado)
+  const planCE = buildRegionalFeedPlan({ cidade: 'Porteiras', estado: 'CE', escopo: 'auto' });
+  const planSP = buildRegionalFeedPlan({ cidade: 'Campinas', estado: 'SP', escopo: 'auto' });
+  assert.ok(planCE.plan[0].url.includes('/ce/ceara/'), 'TV no CE deve priorizar G1 Ceará');
+  assert.ok(planSP.plan[0].url.includes('/sp/sao-paulo/'), 'TV em SP deve priorizar G1 São Paulo');
+
+  const planCidade = buildRegionalFeedPlan({ cidade: 'Juazeiro do Norte', estado: 'CE', regiao: 'Cariri', escopo: 'cidade' });
+  assert.ok(planCidade.plan[0].url.includes('news.google.com/rss/search'), 'Modo cidade inclui busca local');
+  assert.ok(planCidade.plan.some((p) => p.url.includes('/ce/ceara/')), 'Modo cidade mantém G1 estadual');
+
+  // 4. Bloqueio SSRF em feeds personalizados
+  assert.equal(isSafeExternalFeedUrl('http://127.0.0.1:3000/rss'), false);
+  assert.equal(isSafeExternalFeedUrl('http://192.168.0.1/feed'), false);
+  assert.equal(isSafeExternalFeedUrl('https://g1.globo.com/rss/g1/pe/pernambuco/'), true);
+
+  // 5. Criar TV em Pernambuco com região e escopo próprios e validar sanitização + ETag
+  const tvPE = await req('POST', '/api/tv', {
+    token: adminToken,
+    body: {
+      nome: 'TV Recife Shopping',
+      cidade: 'Recife',
+      estado: 'PE',
+      regiao: 'Boa Viagem',
+      noticias_escopo: 'cidade',
+      noticias_feeds: 'http://127.0.0.1/evil\nhttps://g1.globo.com/rss/g1/pe/pernambuco/',
+      empresa_id: empresaAId,
+    },
+  });
+  assert.equal(tvPE.status, 201);
+
+  const cfgBefore = await req('GET', `/api/tv/${tvPE.json.id}/config`, { token: adminToken });
+  assert.equal(cfgBefore.status, 200);
+  assert.equal(cfgBefore.json.cidade, 'Recife');
+  assert.equal(cfgBefore.json.estado, 'PE');
+  assert.equal(cfgBefore.json.regiao, 'Boa Viagem');
+  assert.equal(cfgBefore.json.noticias_escopo, 'cidade');
+  assert.equal(cfgBefore.json.noticias_feeds, 'https://g1.globo.com/rss/g1/pe/pernambuco/');
+  assert.equal(cfgBefore.json.timezone, 'America/Recife');
+
+  const pl1 = await req('GET', `/api/playlist/${tvPE.json.id}`, { deviceToken: tvPE.json.device_token });
+  assert.equal(pl1.status, 200);
+  assert.equal(pl1.json.config.cidade, 'Recife');
+  assert.equal(pl1.json.config.estado, 'PE');
+  assert.equal(pl1.json.config.regiao, 'Boa Viagem');
+  const etagPE = pl1.headers.get('etag');
+
+  // 6. Alterar a cidade/UF da TV via /config muda o ETag da playlist imediatamente
+  const updRegion = await req('PUT', `/api/tv/${tvPE.json.id}/config`, {
+    token: adminToken,
+    body: { cidade: 'Salvador', estado: 'BA', regiao: 'Barra', noticias_escopo: 'estado' },
+  });
+  assert.equal(updRegion.status, 200);
+
+  const pl2 = await req('GET', `/api/playlist/${tvPE.json.id}`, { deviceToken: tvPE.json.device_token });
+  assert.equal(pl2.status, 200);
+  assert.equal(pl2.json.config.cidade, 'Salvador');
+  assert.equal(pl2.json.config.estado, 'BA');
+  assert.equal(pl2.json.config.noticias_escopo, 'estado');
+  assert.notEqual(pl2.headers.get('etag'), etagPE, 'Alterar região da TV deve invalidar o ETag da playlist');
+});

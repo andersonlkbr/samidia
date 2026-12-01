@@ -118,6 +118,9 @@ export default function Configuracoes() {
         {isAdmin && (
           <div className="bg-slate-800 rounded-xl p-5 border border-slate-700 space-y-4">
             <h2 className="text-base font-semibold text-slate-100 flex items-center gap-2"><Rss size={18} className="text-orange-400" /> Widgets & Padrões do Player</h2>
+            <p className="text-xs text-slate-400">
+              Cada TV busca automaticamente o <b>clima e as notícias da sua própria cidade/estado</b>. Os campos abaixo servem como padrão de fallback para telas sem região definida.
+            </p>
             <form onSubmit={handleSaveGeral} className="space-y-3 text-sm">
               <div>
                 <label className="block text-xs text-slate-400 mb-1">Fontes RSS Autorizadas (1 URL por linha)</label>

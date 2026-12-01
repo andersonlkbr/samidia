@@ -6,6 +6,7 @@ const router = express.Router();
 const db = require('../database');
 const { autenticar, gerarDeviceToken, podeAcessarEmpresa } = require('../middleware/auth');
 const { createRateLimiter, getClientIp, registrarAuditoria } = require('../middleware/security');
+const { getDefaultTimezoneForUf } = require('../data/regioesBrasil');
 
 const CODE_TTL_MS = 10 * 60 * 1000; // 10 minutos
 const MAX_ATTEMPTS = 15;
@@ -129,7 +130,7 @@ router.get('/status/:code', pairingPollLimiter, async (req, res) => {
 ========================= */
 router.post('/claim', autenticar, async (req, res) => {
   const code = String(req.body?.code || '').replace(/\D/g, '').slice(0, 6);
-  const { tv_id, nome, cidade, estado, empresa_id, campanha_id, orientacao, resolucao } = req.body || {};
+  const { tv_id, nome, cidade, estado, regiao, noticias_escopo, empresa_id, campanha_id, orientacao, resolucao } = req.body || {};
 
   if (code.length !== 6) {
     return res.status(400).json({ erro: 'Informe um código válido de 6 dígitos' });
@@ -189,19 +190,25 @@ router.post('/claim', autenticar, async (req, res) => {
 
       targetTvId = uuidv4();
       const pin = String(crypto.randomInt(100000, 999999));
+      const ufFinal = estado ? String(estado).trim().toUpperCase().slice(0, 2) : null;
+      const tzFinal = getDefaultTimezoneForUf(ufFinal);
 
       await db.runAsync(
         `INSERT INTO tvs (
-          id, empresa_id, nome, cidade, estado, pin, device_token, token_revogado,
+          id, empresa_id, nome, cidade, estado, regiao, noticias_escopo, timezone,
+          pin, device_token, token_revogado,
           orientacao, resolucao, status_player, ip_observado, versao_android, versao_player, navegador,
           noticias_frequencia, clima_frequencia, noticias_duracao, clima_duracao
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'sincronizando', ?, ?, ?, ?, 2, 4, 10, 9)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'sincronizando', ?, ?, ?, ?, 2, 4, 10, 9)`,
         [
           targetTvId,
           targetEmpresa,
           String(nome).trim(),
-          cidade || null,
-          estado || null,
+          cidade ? String(cidade).trim() : null,
+          ufFinal,
+          regiao ? String(regiao).trim() : null,
+          noticias_escopo || 'auto',
+          tzFinal,
           pin,
           deviceToken,
           orientacao || deviceInfo.orientacao || 'horizontal',

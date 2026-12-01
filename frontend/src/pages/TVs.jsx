@@ -20,10 +20,51 @@ import {
   Camera,
   RotateCw,
   Trash,
+  MapPin,
+  CloudSun,
+  Newspaper,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import api from '../api/client';
 import { useAuth } from '../contexts/AuthContext';
+
+const ESTADOS_BR = [
+  { uf: 'AC', nome: 'Acre' },
+  { uf: 'AL', nome: 'Alagoas' },
+  { uf: 'AP', nome: 'Amapá' },
+  { uf: 'AM', nome: 'Amazonas' },
+  { uf: 'BA', nome: 'Bahia' },
+  { uf: 'CE', nome: 'Ceará' },
+  { uf: 'DF', nome: 'Distrito Federal' },
+  { uf: 'ES', nome: 'Espírito Santo' },
+  { uf: 'GO', nome: 'Goiás' },
+  { uf: 'MA', nome: 'Maranhão' },
+  { uf: 'MT', nome: 'Mato Grosso' },
+  { uf: 'MS', nome: 'Mato Grosso do Sul' },
+  { uf: 'MG', nome: 'Minas Gerais' },
+  { uf: 'PA', nome: 'Pará' },
+  { uf: 'PB', nome: 'Paraíba' },
+  { uf: 'PR', nome: 'Paraná' },
+  { uf: 'PE', nome: 'Pernambuco' },
+  { uf: 'PI', nome: 'Piauí' },
+  { uf: 'RJ', nome: 'Rio de Janeiro' },
+  { uf: 'RN', nome: 'Rio Grande do Norte' },
+  { uf: 'RS', nome: 'Rio Grande do Sul' },
+  { uf: 'RO', nome: 'Rondônia' },
+  { uf: 'RR', nome: 'Roraima' },
+  { uf: 'SC', nome: 'Santa Catarina' },
+  { uf: 'SP', nome: 'São Paulo' },
+  { uf: 'SE', nome: 'Sergipe' },
+  { uf: 'TO', nome: 'Tocantins' },
+];
+
+const ESCOPO_LABELS = {
+  auto: 'Automático (Região da TV)',
+  estado: 'Estado (G1 da UF)',
+  cidade: 'Cidade + Estado (Local)',
+  nacional: 'Nacional (Brasil)',
+  personalizado: 'RSS Personalizado da TV',
+};
 
 const STATUS_BADGE = {
   reproduzindo: { label: 'Reproduzindo', cls: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30' },
@@ -66,9 +107,10 @@ export default function TVs() {
   const [sendingCmd, setSendingCmd] = useState(false);
 
   // Forms
-  const [formData, setFormData] = useState({ nome: '', cidade: '', estado: '', empresa_id: '', orientacao: 'horizontal', resolucao: '1920x1080' });
+  const [formData, setFormData] = useState({ nome: '', cidade: '', estado: 'CE', regiao: '', noticias_escopo: 'auto', empresa_id: '', orientacao: 'horizontal', resolucao: '1920x1080' });
   const [configData, setConfigData] = useState({});
-  const [pairData, setPairData] = useState({ code: '', mode: 'nova', tv_id: '', nome: '', cidade: '', estado: '', empresa_id: '', campanha_id: '' });
+  const [regionPreview, setRegionPreview] = useState({ loading: false, clima: null, noticias: [], error: null });
+  const [pairData, setPairData] = useState({ code: '', mode: 'nova', tv_id: '', nome: '', cidade: '', estado: 'CE', regiao: '', empresa_id: '', campanha_id: '' });
   const [grupoForm, setGrupoForm] = useState({ nome: '', descricao: '', tv_ids: [] });
 
   useEffect(() => {
@@ -164,13 +206,14 @@ export default function TVs() {
               nome: pairData.nome,
               cidade: pairData.cidade,
               estado: pairData.estado,
+              regiao: pairData.regiao,
               empresa_id: pairData.empresa_id || usuario?.empresa_id,
               campanha_id: pairData.campanha_id || undefined,
             };
       const res = await api.post('/pairing/claim', payload);
       toast.success(res.data?.mensagem || 'Tela pareada com sucesso!');
       setShowPairModal(false);
-      setPairData({ code: '', mode: 'nova', tv_id: '', nome: '', cidade: '', estado: '', empresa_id: '', campanha_id: '' });
+      setPairData({ code: '', mode: 'nova', tv_id: '', nome: '', cidade: '', estado: 'CE', regiao: '', empresa_id: '', campanha_id: '' });
       fetchTvsSilent();
     } catch (err) {
       toast.error(errMsg(err, 'Erro ao vincular código'));
@@ -252,12 +295,18 @@ export default function TVs() {
 
   const openConfigTv = (tv) => {
     setSelectedTv(tv);
+    setRegionPreview({ loading: false, clima: null, noticias: [], error: null });
     setConfigData({
+      cidade: tv.cidade || '',
+      estado: tv.estado || '',
+      regiao: tv.regiao || '',
+      noticias_escopo: tv.noticias_escopo || 'auto',
+      noticias_feeds: tv.noticias_feeds || '',
       orientacao: tv.orientacao || 'horizontal',
       resolucao: tv.resolucao || '1920x1080',
       modo_exibicao: tv.modo_exibicao || 'cover',
       rotacao: Number(tv.rotacao) || 0,
-      timezone: tv.timezone || 'America/Sao_Paulo',
+      timezone: tv.timezone || 'America/Fortaleza',
       perfil_video: tv.perfil_video || 'padrao',
       heartbeat_interval: Number(tv.heartbeat_interval) || 30,
       sync_interval: Number(tv.sync_interval) || 120,
@@ -276,11 +325,40 @@ export default function TVs() {
     setShowConfigModal(true);
   };
 
+  const handleTestRegion = async () => {
+    setRegionPreview({ loading: true, clima: null, noticias: [], error: null });
+    try {
+      const qs = new URLSearchParams({
+        cidade: configData.cidade || '',
+        estado: configData.estado || '',
+        regiao: configData.regiao || '',
+        escopo: configData.noticias_escopo || 'auto',
+        feeds: configData.noticias_feeds || '',
+        timezone: configData.timezone || '',
+        refresh: '1',
+      }).toString();
+      const [cRes, nRes] = await Promise.all([
+        api.get(`/clima/preview/local?${qs}`).catch(() => ({ data: null })),
+        api.get(`/noticias/preview/local?${qs}`).catch(() => ({ data: [] })),
+      ]);
+      setRegionPreview({
+        loading: false,
+        clima: cRes.data || null,
+        noticias: Array.isArray(nRes.data) ? nRes.data.slice(0, 3) : [],
+        error: !cRes.data && (!nRes.data || !nRes.data.length) ? 'Não foi possível consultar clima/notícias agora.' : null,
+      });
+    } catch {
+      setRegionPreview({ loading: false, clima: null, noticias: [], error: 'Erro ao testar região' });
+    }
+  };
+
   const tvsFiltradas = tvs.filter((tv) => {
     const matchBusca =
       !busca ||
       (tv.nome || '').toLowerCase().includes(busca.toLowerCase()) ||
       (tv.cidade || '').toLowerCase().includes(busca.toLowerCase()) ||
+      (tv.estado || '').toLowerCase().includes(busca.toLowerCase()) ||
+      (tv.regiao || '').toLowerCase().includes(busca.toLowerCase()) ||
       (tv.pin || '').includes(busca);
     if (!matchBusca) return false;
     if (filtroStatus === 'todos') return true;
@@ -325,7 +403,7 @@ export default function TVs() {
           <button
             onClick={() => {
               setSelectedTv(null);
-              setFormData({ nome: '', cidade: '', estado: '', empresa_id: empresas[0]?.id || usuario?.empresa_id || '', orientacao: 'horizontal', resolucao: '1920x1080' });
+              setFormData({ nome: '', cidade: '', estado: 'CE', regiao: '', noticias_escopo: 'auto', empresa_id: empresas[0]?.id || usuario?.empresa_id || '', orientacao: 'horizontal', resolucao: '1920x1080' });
               setShowFormModal(true);
             }}
             className="bg-blue-600 hover:bg-blue-700 text-white rounded-lg px-3.5 py-2 text-sm flex items-center gap-2 font-medium"
@@ -382,7 +460,7 @@ export default function TVs() {
                   <div className="min-w-0">
                     <h3 className="text-base font-semibold text-slate-100 truncate">{tv.nome}</h3>
                     <p className="text-xs text-slate-400">
-                      {tv.cidade || 'Sem cidade'}{tv.estado ? `/${tv.estado}` : ''} • {tv.resolucao || '1920x1080'} • {tv.rotacao ? `${tv.rotacao}°` : tv.orientacao}
+                      {tv.cidade || 'Sem cidade'}{tv.estado ? `/${tv.estado}` : ''}{tv.regiao ? ` (${tv.regiao})` : ''} • {tv.resolucao || '1920x1080'} • {tv.rotacao ? `${tv.rotacao}°` : tv.orientacao}
                     </p>
                   </div>
                   <span className={`shrink-0 inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium border ${st.cls}`}>
@@ -429,6 +507,9 @@ export default function TVs() {
                     <span className="px-2 py-0.5 rounded bg-slate-700/70 text-slate-300">
                       Perfil: {tv.perfil_video || 'padrao'}
                     </span>
+                    <span className="px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-300 inline-flex items-center gap-1" title="Clima e notícias configurados pela região desta TV">
+                      <MapPin size={11} /> {ESCOPO_LABELS[tv.noticias_escopo || 'auto'] || 'Região da TV'}
+                    </span>
                     {tv.empresa_nome && (
                       <span className="px-2 py-0.5 rounded bg-blue-500/15 text-blue-300 truncate max-w-[140px]">
                         {tv.empresa_nome}
@@ -460,7 +541,16 @@ export default function TVs() {
                   <button
                     onClick={() => {
                       setSelectedTv(tv);
-                      setFormData({ nome: tv.nome, cidade: tv.cidade || '', estado: tv.estado || '', empresa_id: tv.empresa_id || '', orientacao: tv.orientacao || 'horizontal', resolucao: tv.resolucao || '1920x1080' });
+                      setFormData({
+                        nome: tv.nome,
+                        cidade: tv.cidade || '',
+                        estado: tv.estado || '',
+                        regiao: tv.regiao || '',
+                        noticias_escopo: tv.noticias_escopo || 'auto',
+                        empresa_id: tv.empresa_id || '',
+                        orientacao: tv.orientacao || 'horizontal',
+                        resolucao: tv.resolucao || '1920x1080',
+                      });
                       setShowFormModal(true);
                     }}
                     className="p-2 text-slate-400 hover:text-blue-400 rounded-lg hover:bg-slate-700"
@@ -548,9 +638,13 @@ export default function TVs() {
                     <input required value={pairData.nome} onChange={(e) => setPairData({ ...pairData, nome: e.target.value })} placeholder="Ex: TV Recepção Principal" className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100" />
                   </div>
                   <div className="grid grid-cols-2 gap-3">
-                    <input value={pairData.cidade} onChange={(e) => setPairData({ ...pairData, cidade: e.target.value })} placeholder="Cidade" className="bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100" />
-                    <input maxLength={2} value={pairData.estado} onChange={(e) => setPairData({ ...pairData, estado: e.target.value.toUpperCase() })} placeholder="UF" className="bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100" />
+                    <input value={pairData.cidade} onChange={(e) => setPairData({ ...pairData, cidade: e.target.value })} placeholder="Cidade (ex: Fortaleza)" className="bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100" />
+                    <select value={pairData.estado} onChange={(e) => setPairData({ ...pairData, estado: e.target.value })} className="bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100">
+                      <option value="">UF / Estado</option>
+                      {ESTADOS_BR.map((uf) => <option key={uf.uf} value={uf.uf}>{uf.uf} — {uf.nome}</option>)}
+                    </select>
                   </div>
+                  <input value={pairData.regiao} onChange={(e) => setPairData({ ...pairData, regiao: e.target.value })} placeholder="Região / Bairro (opcional — ex: Cariri, Centro)" className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100" />
                 </>
               )}
               <div>
@@ -655,12 +749,31 @@ export default function TVs() {
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-slate-400 mb-1">Cidade</label>
-                  <input value={formData.cidade} onChange={(e) => setFormData({ ...formData, cidade: e.target.value })} className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100" />
+                  <label className="block text-xs font-medium text-slate-400 mb-1">Cidade (Clima & Notícias)</label>
+                  <input value={formData.cidade} onChange={(e) => setFormData({ ...formData, cidade: e.target.value })} placeholder="Ex: Porteiras" className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100" />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-400 mb-1">UF</label>
-                  <input maxLength={2} value={formData.estado} onChange={(e) => setFormData({ ...formData, estado: e.target.value.toUpperCase() })} className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100" />
+                  <label className="block text-xs font-medium text-slate-400 mb-1">Estado (UF)</label>
+                  <select value={formData.estado} onChange={(e) => setFormData({ ...formData, estado: e.target.value })} className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100">
+                    <option value="">Selecione o estado...</option>
+                    {ESTADOS_BR.map((uf) => <option key={uf.uf} value={uf.uf}>{uf.uf} — {uf.nome}</option>)}
+                  </select>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-400 mb-1">Região / Bairro (opcional)</label>
+                  <input value={formData.regiao || ''} onChange={(e) => setFormData({ ...formData, regiao: e.target.value })} placeholder="Ex: Cariri, Centro" className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100" />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-400 mb-1">Notícias da Região</label>
+                  <select value={formData.noticias_escopo || 'auto'} onChange={(e) => setFormData({ ...formData, noticias_escopo: e.target.value })} className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100">
+                    <option value="auto">Automático (UF + Cidade)</option>
+                    <option value="estado">Estado (G1 da UF)</option>
+                    <option value="cidade">Cidade + Estado (Local)</option>
+                    <option value="nacional">Nacional (Brasil)</option>
+                    <option value="personalizado">RSS Personalizado</option>
+                  </select>
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-3">
@@ -749,9 +862,11 @@ export default function TVs() {
                 <div>
                   <label className="block text-xs text-slate-400 mb-1">Fuso Horário</label>
                   <select value={configData.timezone} onChange={(e) => setConfigData({ ...configData, timezone: e.target.value })} className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-2 text-slate-100">
-                    <option value="America/Sao_Paulo">Brasília / Fortaleza</option>
-                    <option value="America/Manaus">Manaus (-04:00)</option>
-                    <option value="America/Rio_Branco">Rio Branco (-05:00)</option>
+                    <option value="America/Fortaleza">Fortaleza / Nordeste (-03:00)</option>
+                    <option value="America/Sao_Paulo">Brasília / Sudeste / Sul (-03:00)</option>
+                    <option value="America/Manaus">Manaus / Amazonas (-04:00)</option>
+                    <option value="America/Cuiaba">Cuiabá / Mato Grosso (-04:00)</option>
+                    <option value="America/Rio_Branco">Rio Branco / Acre (-05:00)</option>
                     <option value="America/Noronha">Fernando de Noronha (-02:00)</option>
                   </select>
                 </div>
@@ -778,6 +893,125 @@ export default function TVs() {
                   <label className="block text-xs text-slate-400 mb-1">Freq. Clima</label>
                   <input type="number" min={0} value={configData.clima_frequencia} onChange={(e) => setConfigData({ ...configData, clima_frequencia: Number(e.target.value) || 0 })} className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100" />
                 </div>
+              </div>
+
+              {/* Localização, Clima & Notícias por Região */}
+              <div className="bg-slate-900/70 border border-cyan-500/30 rounded-xl p-3.5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h4 className="text-xs font-semibold uppercase tracking-wide text-cyan-400 flex items-center gap-1.5">
+                    <MapPin size={14} /> Clima & Notícias pela Região desta TV
+                  </h4>
+                  <button
+                    type="button"
+                    onClick={handleTestRegion}
+                    disabled={regionPreview.loading}
+                    className="text-xs px-2.5 py-1 rounded-lg bg-cyan-600/20 border border-cyan-500/40 text-cyan-300 hover:bg-cyan-600/30 disabled:opacity-50"
+                  >
+                    {regionPreview.loading ? 'Consultando...' : 'Testar Clima & Notícias'}
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">Cidade</label>
+                    <input
+                      value={configData.cidade || ''}
+                      onChange={(e) => setConfigData({ ...configData, cidade: e.target.value })}
+                      placeholder="Ex: Porteiras"
+                      className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">Estado (UF)</label>
+                    <select
+                      value={configData.estado || ''}
+                      onChange={(e) => setConfigData({ ...configData, estado: e.target.value })}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
+                    >
+                      <option value="">Padrão do sistema</option>
+                      {ESTADOS_BR.map((uf) => (
+                        <option key={uf.uf} value={uf.uf}>{uf.uf} — {uf.nome}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">Região / Bairro (opc.)</label>
+                    <input
+                      value={configData.regiao || ''}
+                      onChange={(e) => setConfigData({ ...configData, regiao: e.target.value })}
+                      placeholder="Ex: Cariri, Zona Sul"
+                      className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">Escopo das Notícias</label>
+                    <select
+                      value={configData.noticias_escopo || 'auto'}
+                      onChange={(e) => setConfigData({ ...configData, noticias_escopo: e.target.value })}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100"
+                    >
+                      <option value="auto">Automático (G1 do Estado + destaque da Cidade)</option>
+                      <option value="estado">Apenas Estado (G1 oficial da UF)</option>
+                      <option value="cidade">Cidade + Estado (Notícias locais + G1)</option>
+                      <option value="nacional">Nacional (G1 Brasil)</option>
+                      <option value="personalizado">Feeds RSS personalizados desta TV</option>
+                    </select>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-xs text-slate-400 mb-1">Duração Notícia (s)</label>
+                      <input type="number" min={5} value={configData.noticias_duracao ?? 10} onChange={(e) => setConfigData({ ...configData, noticias_duracao: Number(e.target.value) || 10 })} className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100" />
+                    </div>
+                    <div>
+                      <label className="block text-xs text-slate-400 mb-1">Duração Clima (s)</label>
+                      <input type="number" min={5} value={configData.clima_duracao ?? 9} onChange={(e) => setConfigData({ ...configData, clima_duracao: Number(e.target.value) || 9 })} className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100" />
+                    </div>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">
+                    Feeds RSS Locais desta TV (opcional — 1 URL por linha; têm prioridade sobre o feed padrão)
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={configData.noticias_feeds || ''}
+                    onChange={(e) => setConfigData({ ...configData, noticias_feeds: e.target.value })}
+                    placeholder="https://portal-local.com.br/rss"
+                    className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-slate-100"
+                  />
+                </div>
+
+                {(regionPreview.clima || regionPreview.noticias.length > 0 || regionPreview.error) && (
+                  <div className="bg-slate-950/80 border border-slate-700 rounded-lg p-3 space-y-2 text-xs">
+                    {regionPreview.error && <p className="text-amber-400">{regionPreview.error}</p>}
+                    {regionPreview.clima && (
+                      <div className="flex items-center gap-2 text-emerald-300">
+                        <CloudSun size={15} />
+                        <span>
+                          <b>{regionPreview.clima.cidade}{regionPreview.clima.estado ? `/${regionPreview.clima.estado}` : ''}</b>: {regionPreview.clima.temperatura}°C ({regionPreview.clima.descricao})
+                          {regionPreview.clima.umidade !== null ? ` • Umidade ${regionPreview.clima.umidade}%` : ''}
+                          {regionPreview.clima.regiao ? ` • ${regionPreview.clima.regiao}` : ''}
+                        </span>
+                      </div>
+                    )}
+                    {regionPreview.noticias.length > 0 && (
+                      <div className="space-y-1 pt-1 border-t border-slate-800">
+                        <div className="text-slate-400 flex items-center gap-1.5 font-medium">
+                          <Newspaper size={13} /> Prévia das notícias desta região:
+                        </div>
+                        {regionPreview.noticias.map((n, idx) => (
+                          <div key={idx} className="text-slate-200 truncate">
+                            • <span className="text-cyan-400">[{n.fonte}]</span> {n.titulo}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               <div className="flex flex-wrap gap-4">

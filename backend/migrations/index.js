@@ -445,6 +445,15 @@ const migrations = [
       await seedDynamicScreensData(db);
     },
   },
+  {
+    version: 5,
+    name: '005_tv_regiao_noticias',
+    up: async (db) => {
+      await safeAlter(db, 'ALTER TABLE tvs ADD COLUMN regiao TEXT');
+      await safeAlter(db, "ALTER TABLE tvs ADD COLUMN noticias_escopo TEXT DEFAULT 'auto'");
+      await safeAlter(db, 'ALTER TABLE tvs ADD COLUMN noticias_feeds TEXT');
+    },
+  },
 ];
 
 async function runMigrations(db) {

@@ -1,5 +1,14 @@
 # Changelog — SAmídia
 
+## [3.2.1] — 2026-12-01
+
+### Clima e Notícias pela Região de cada TV
+- **Mapeamento nacional (`backend/data/regioesBrasil.js`):** todas as 27 UFs brasileiras com nome oficial, capital, macrorregião, fuso horário automático e feed oficial G1 verificado.
+- **Migration `005_tv_regiao_noticias`:** novas colunas `regiao`, `noticias_escopo` (`auto`, `estado`, `cidade`, `nacional`, `personalizado`) e `noticias_feeds` em `tvs`.
+- **Clima regional sem ambiguidade (`backend/routes/clima.js`):** desambiguação de cidades homônimas por estado (`admin1` no Open-Meteo e `cidade,UF,BR` no OpenWeather), fuso horário regional automático, fallback seguro para capital e rota de prévia `/api/clima/preview/local`.
+- **Notícias regionais por TV (`backend/routes/noticias.js`):** cache independente por região (fim do cache global único), correção de parsing gzip do RSS G1 via `node-fetch`, destaque automático de matérias da cidade/região da TV, suporte a modo `cidade` (Google News local + G1 estadual) e feeds RSS personalizados por TV com proteção anti-SSRF.
+- **Sincronização imediata & Painel Admin:** alterar cidade/UF/região da TV invalida automaticamente o `ETag` da playlist e força atualização imediata de clima e notícias nos players Web (Moderno + ES5 Legado) e Android; novo seletor de 27 UFs e botão **"Testar Clima & Notícias"** em `TVs`.
+
 ## [3.2.0] — 2026-12-01
 
 ### Novo Módulo: Telas Dinâmicas Personalizáveis + Banco de Frases

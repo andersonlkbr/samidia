@@ -461,6 +461,7 @@
           }
         }
         syncNoticias();
+        syncClima();
         scheduleNextSync();
       } else {
         // Falha de rede: mantém última playlist válida e usa backoff exponencial com jitter
@@ -509,7 +510,8 @@
           var extra = '';
           if (c.sensacao !== undefined && c.sensacao !== null) extra += ' • Sensação ' + c.sensacao + '°';
           if (c.umidade !== undefined && c.umidade !== null) extra += ' • 💧 ' + c.umidade + '%';
-          rodapeDirEl.innerHTML = escapeHtml(c.cidade + ' ' + c.temperatura + '°C' + extra);
+          var localStr = c.cidade + (c.estado ? '/' + c.estado : '');
+          rodapeDirEl.innerHTML = escapeHtml(localStr + ' ' + c.temperatura + '°C' + extra);
           return;
         }
       }
@@ -720,13 +722,17 @@
     clearWatchdog();
     var n = state.noticias[Math.floor(Math.random() * state.noticias.length)];
     state.midiaAtual = 'Notícia: ' + (n.titulo || '');
+    var fonteBase = n.fonte || 'Últimas Notícias';
+    var badgeTxt = (n.regiao_label && fonteBase.toLowerCase().indexOf(String(n.regiao_label).toLowerCase()) === -1)
+      ? (fonteBase + ' • ' + n.regiao_label)
+      : fonteBase;
 
     var div = doc.createElement('div');
     div.className = 'noticia-full';
     div.innerHTML =
       '<img class="noticia-img" src="' + escapeHtml(n.imagem || '/img/fallback.jpg') + '" alt="" />' +
       '<div class="noticia-overlay">' +
-      '<div class="noticia-badge">' + escapeHtml(n.fonte || 'Últimas Notícias') + '</div>' +
+      '<div class="noticia-badge">' + escapeHtml(badgeTxt) + '</div>' +
       '<div class="noticia-titulo">' + escapeHtml(n.titulo || '') + '</div>' +
       (n.resumo ? '<div class="noticia-resumo">' + escapeHtml(n.resumo) + '</div>' : '') +
       '</div>';
@@ -806,7 +812,7 @@
     div.innerHTML =
       '<div class="clima-center"><div class="clima-card">' +
       '<div class="clima-header">' +
-      '<div class="clima-header-left"><span class="clima-badge">Previsão do Tempo</span></div>' +
+      '<div class="clima-header-left"><span class="clima-badge">Previsão do Tempo' + (c.regiao ? ' • ' + escapeHtml(c.regiao) : '') + '</span></div>' +
       '<div class="clima-header-right"><span class="clima-sun-times">' + sunTimes + '</span></div>' +
       '</div>' +
       '<div class="clima-hero">' +
