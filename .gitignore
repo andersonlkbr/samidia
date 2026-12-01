@@ -3,3 +3,4 @@ uploads/
 database.db
 .env
 backend/database.sqlite
+public/uploads/

@@ -1,44 +1,77 @@
+const fs = require("fs");
+const path = require("path");
 const {
   S3Client,
   PutObjectCommand,
   DeleteObjectCommand,
 } = require("@aws-sdk/client-s3");
 
-// 1. Configuração direta (Resolve o erro "r2.send is not a function")
-const r2 = new S3Client({
-  region: "auto",
-  endpoint: process.env.R2_ENDPOINT,
-  credentials: {
-    // Tenta os dois nomes comuns de variável para garantir que funcione
-    accessKeyId: process.env.R2_ACCESS_KEY || process.env.R2_ACCESS_KEY_ID,
-    secretAccessKey: process.env.R2_SECRET_KEY || process.env.R2_SECRET_ACCESS_KEY,
-  },
-});
+const ACCESS_KEY = process.env.R2_ACCESS_KEY || process.env.R2_ACCESS_KEY_ID || "";
+const SECRET_KEY = process.env.R2_SECRET_KEY || process.env.R2_SECRET_ACCESS_KEY || "";
+const ENDPOINT = process.env.R2_ENDPOINT || "";
+const BUCKET = process.env.R2_BUCKET || "";
+const PUBLIC_URL = (process.env.R2_PUBLIC_URL || "").replace(/\/+$/, "");
 
-const BUCKET = process.env.R2_BUCKET;
-const PUBLIC_URL = process.env.R2_PUBLIC_URL;
+function isR2Configured() {
+  if (!ENDPOINT || !ACCESS_KEY || !SECRET_KEY || !BUCKET || !PUBLIC_URL) return false;
+  if (
+    ENDPOINT.includes("xxxxxxxxxx") ||
+    ACCESS_KEY.includes("sua_access_key") ||
+    SECRET_KEY.includes("sua_secret_key") ||
+    PUBLIC_URL.includes("seu-dominio-publico")
+  ) {
+    return false;
+  }
+  return true;
+}
+
+const r2 = isR2Configured()
+  ? new S3Client({
+      region: "auto",
+      endpoint: ENDPOINT,
+      credentials: {
+        accessKeyId: ACCESS_KEY,
+        secretAccessKey: SECRET_KEY,
+      },
+    })
+  : null;
+
+const LOCAL_UPLOAD_DIR = path.join(__dirname, "../../public/uploads/midia");
+
+function sanitizeFilename(filename) {
+  const base = path.basename(filename || "arquivo");
+  return base.replace(/[^a-zA-Z0-9._-]/g, "_");
+}
 
 /* =========================
-   UPLOAD
+   UPLOAD (R2 ou Disco Local na VPS)
 ========================= */
 async function uploadToR2(buffer, filename, mimetype) {
-  const key = `midia/${Date.now()}-${Math.random().toString(36).slice(2)}-${filename}`;
+  const safeName = `${Date.now()}-${Math.random().toString(36).slice(2)}-${sanitizeFilename(filename)}`;
 
-  try {
-    const command = new PutObjectCommand({
-      Bucket: BUCKET,
-      Key: key,
-      Body: buffer,
-      ContentType: mimetype,
-    });
+  if (r2) {
+    const key = `midia/${safeName}`;
+    try {
+      const command = new PutObjectCommand({
+        Bucket: BUCKET,
+        Key: key,
+        Body: buffer,
+        ContentType: mimetype,
+      });
 
-    await r2.send(command);
-
-    return `${PUBLIC_URL}/${key}`;
-  } catch (error) {
-    console.error("Erro fatal no Upload R2:", error);
-    throw error; 
+      await r2.send(command);
+      return `${PUBLIC_URL}/${key}`;
+    } catch (error) {
+      console.error("Erro fatal no Upload R2:", error);
+      throw error;
+    }
   }
+
+  // Fallback para disco local (persistente na VPS)
+  fs.mkdirSync(LOCAL_UPLOAD_DIR, { recursive: true });
+  const destPath = path.join(LOCAL_UPLOAD_DIR, safeName);
+  await fs.promises.writeFile(destPath, buffer);
+  return `/uploads/midia/${safeName}`;
 }
 
 /* =========================
@@ -48,7 +81,18 @@ async function deleteFromR2(url) {
   try {
     if (!url) return;
 
-    // Decodifica a URL para evitar erros com espaços e acentos
+    if (url.startsWith("/uploads/midia/")) {
+      const fileName = path.basename(url);
+      const localPath = path.join(LOCAL_UPLOAD_DIR, fileName);
+      if (fs.existsSync(localPath)) {
+        await fs.promises.unlink(localPath);
+        console.log("Sucesso: Apagado do disco local:", fileName);
+      }
+      return;
+    }
+
+    if (!r2) return;
+
     const pathName = new URL(url).pathname;
     const key = decodeURIComponent(pathName.replace(/^\/+/, ""));
 
@@ -62,9 +106,7 @@ async function deleteFromR2(url) {
     );
     console.log("Sucesso: Apagado do R2");
   } catch (err) {
-    // Apenas loga o erro, NÃO trava o sistema.
-    // Assim o banco de dados pode prosseguir com a exclusão.
-    console.error("Aviso: Falha ao apagar do R2 (pode já ter sido apagado):", err.message);
+    console.error("Aviso: Falha ao apagar mídia (pode já ter sido apagada):", err.message);
   }
 }
 
