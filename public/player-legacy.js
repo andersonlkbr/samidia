@@ -78,7 +78,13 @@
     try { if (win.localStorage) win.localStorage.removeItem(STORAGE_PREFIX + k); } catch (e) {}
   }
   function safeJsonParse(str, fallback) {
-    try { return JSON.parse(str); } catch (e) { return fallback; }
+    if (str === null || str === undefined || str === '') return fallback;
+    try {
+      var parsed = JSON.parse(str);
+      return parsed === null ? fallback : parsed;
+    } catch (e) {
+      return fallback;
+    }
   }
   function escapeHtml(str) {
     if (str === null || str === undefined) return '';
@@ -437,6 +443,7 @@
       if (!err && status === 200) {
         var data = safeJsonParse(body, null);
         if (data && data.playlist && data.playlist.length > 0) {
+          var wasOnlyFallback = state.playlist && state.playlist.length === 1 && state.playlist[0].id === 'fallback';
           state.playlist = data.playlist;
           state.playlistVersion = data.version || String(new Date().getTime());
           state.playlistEtag = (resHeaders && resHeaders.etag) ? resHeaders.etag : null;
@@ -455,7 +462,7 @@
           state.backoffMs = 5000;
           state.ultimoErro = null;
 
-          if (immediateRestart || !state.watchdogTimer) {
+          if (immediateRestart || wasOnlyFallback || !state.watchdogTimer) {
             state.indice = 0;
             tocar();
           }

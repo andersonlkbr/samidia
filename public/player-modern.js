@@ -84,7 +84,13 @@
     try { localStorage.removeItem(STORAGE_PREFIX + k); } catch {}
   };
   const safeParse = (s, fb = null) => {
-    try { return JSON.parse(s); } catch { return fb; }
+    if (s === null || s === undefined || s === '') return fb;
+    try {
+      const parsed = JSON.parse(s);
+      return parsed === null ? fb : parsed;
+    } catch {
+      return fb;
+    }
   };
   const escapeHtml = (s) =>
     String(s ?? '')
@@ -133,9 +139,14 @@
 
   async function cacheMediaUrl(url, expectedSha256) {
     if (!url || !hasCacheStorage()) return true;
-    const cache = await caches.open(MEDIA_CACHE_NAME);
-    const existing = await cache.match(url);
-    const metaMap = safeParse(lsGet('media_hashes'), {});
+    let cache = null;
+    try {
+      cache = await caches.open(MEDIA_CACHE_NAME);
+    } catch {
+      return true; // CacheStorage indisponível (ex.: aba anônima) — reproduz direto do servidor
+    }
+    const existing = await cache.match(url).catch(() => null);
+    const metaMap = safeParse(lsGet('media_hashes'), {}) || {};
     if (existing && (!expectedSha256 || metaMap[url] === expectedSha256)) {
       return true; // Já disponível e íntegro!
     }
@@ -160,13 +171,17 @@
           }
         }
 
-        const cachedResp = new Response(blob, {
-          headers: { 'Content-Type': blob.type || res.headers.get('Content-Type') || 'application/octet-stream' },
-        });
-        await cache.put(url, cachedResp);
-        if (expectedSha256) {
-          metaMap[url] = expectedSha256;
-          lsSet('media_hashes', JSON.stringify(metaMap));
+        try {
+          const cachedResp = new Response(blob, {
+            headers: { 'Content-Type': blob.type || res.headers.get('Content-Type') || 'application/octet-stream' },
+          });
+          await cache.put(url, cachedResp);
+          if (expectedSha256) {
+            metaMap[url] = expectedSha256;
+            lsSet('media_hashes', JSON.stringify(metaMap));
+          }
+        } catch {
+          // Falha de cota local de cache não impede reprodução direta de mídia válida (HTTP 200)
         }
         return true;
       } catch (err) {
@@ -358,6 +373,8 @@
 
       if (data && Array.isArray(data.playlist) && data.playlist.length > 0) {
         const isFirstLoad = state.activePlaylist.length === 0;
+        const wasOnlyFallback =
+          state.activePlaylist.length === 1 && state.activePlaylist[0].id === 'fallback';
         const prevStatus = state.statusPlayer;
 
         // Baixar conteúdos da NOVA playlist + assets das telas dinâmicas em background SEM interromper a playlist atual!
@@ -389,7 +406,8 @@
         }
 
         // Ativação atômica: não substitui uma playlist funcional por uma completamente quebrada
-        if (!isFirstLoad && mediaItems.length > 0 && failedCount === mediaItems.length) {
+        const hasNonBinaryItems = data.playlist.some((i) => i.tipo !== 'imagem' && i.tipo !== 'video');
+        if (!isFirstLoad && !wasOnlyFallback && !hasNonBinaryItems && mediaItems.length > 0 && failedCount === mediaItems.length) {
           state.statusPlayer = prevStatus;
           state.progressoSync = 100;
           state.ultimoErro = 'Falha ao baixar mídias da nova playlist; mantendo playlist anterior.';
@@ -421,7 +439,7 @@
         });
         cleanupOrphanMedia(activeAssetList);
 
-        if (isFirstLoad || forceStart || !state.watchdogTimer) {
+        if (isFirstLoad || wasOnlyFallback || forceStart || !state.watchdogTimer) {
           state.indice = 0;
           tocar();
         }
