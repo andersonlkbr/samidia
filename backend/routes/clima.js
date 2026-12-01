@@ -11,7 +11,7 @@ const CACHE_TTL = 15 * 60 * 1000; // 15 minutos
 const WMO_CODES = {
   0: { desc: 'céu limpo', cond: 'Clear', icon: '01d' },
   1: { desc: 'predominantemente limpo', cond: 'Clear', icon: '02d' },
-  2: { desc: 'parcialmente nublado', cond: 'Clouds', icon: '03d' },
+  2: { desc: 'parcialmente nublado', cond: 'PartlyCloudy', icon: '03d' },
   3: { desc: 'nublado', cond: 'Clouds', icon: '04d' },
   45: { desc: 'neblina', cond: 'Mist', icon: '50d' },
   48: { desc: 'neblina densa', cond: 'Mist', icon: '50d' },
@@ -30,7 +30,36 @@ const WMO_CODES = {
 };
 
 function mapWmo(code) {
-  return WMO_CODES[code] || { desc: 'parcialmente nublado', cond: 'Clouds', icon: '03d' };
+  return WMO_CODES[code] || { desc: 'parcialmente nublado', cond: 'PartlyCloudy', icon: '03d' };
+}
+
+function uvLabel(uv) {
+  if (uv === null || uv === undefined) return '';
+  if (uv < 3) return 'Baixo';
+  if (uv < 6) return 'Moderado';
+  if (uv < 8) return 'Alto';
+  if (uv < 11) return 'Muito Alto';
+  return 'Extremo';
+}
+
+function formatShortDate(isoDate) {
+  if (!isoDate || !isoDate.includes('-')) return '';
+  const parts = isoDate.split('-');
+  return `${parts[2]}/${parts[1]}`;
+}
+
+function extractTimeHHMM(isoDateTime) {
+  if (!isoDateTime) return null;
+  const idx = isoDateTime.indexOf('T');
+  return idx !== -1 ? isoDateTime.slice(idx + 1, idx + 6) : null;
+}
+
+function unixToHHMM(unixSec, offsetSec = -10800) {
+  if (!unixSec) return null;
+  const d = new Date((unixSec + offsetSec) * 1000);
+  const h = String(d.getUTCHours()).padStart(2, '0');
+  const m = String(d.getUTCMinutes()).padStart(2, '0');
+  return `${h}:${m}`;
 }
 
 async function fetchJsonWithTimeout(url, timeoutMs = 6000) {
@@ -54,7 +83,10 @@ async function fetchOpenWeather(cidade, estado, apiKey) {
   if (!atualRes.ok || Number(atualRes.data?.cod) !== 200) return null;
 
   const atual = atualRes.data;
+  const tzOffset = Number(atual.timezone) || -10800;
   let previsao = [];
+  let chanceChuvaHoje = 0;
+
   try {
     const prevRes = await fetchJsonWithTimeout(
       `${OPENWEATHER_URL}/forecast?q=${q}&appid=${apiKey}&units=metric&lang=pt_br`
@@ -66,26 +98,36 @@ async function fetchOpenWeather(cidade, estado, apiKey) {
         if (!dias[data]) dias[data] = [];
         dias[data].push(item);
       });
-      previsao = Object.keys(dias)
-        .slice(1, 4)
-        .map((data) => {
-          const temps = dias[data].map((d) => d.main.temp);
-          const climaInfo = dias[data][Math.floor(dias[data].length / 2)].weather[0];
-          const diaSemana = new Date(`${data}T12:00:00Z`)
-            .toLocaleDateString('pt-BR', { weekday: 'short', timeZone: 'UTC' })
-            .replace('.', '')
-            .toUpperCase();
-          return {
-            dia: diaSemana,
-            min: Math.round(Math.min(...temps)),
-            max: Math.round(Math.max(...temps)),
-            descricao: climaInfo.description,
-            condicao: climaInfo.main,
-            icone: climaInfo.icon,
-          };
-        });
+      const keys = Object.keys(dias);
+      if (keys.length > 0 && dias[keys[0]]) {
+        chanceChuvaHoje = Math.round(Math.max(...dias[keys[0]].map((d) => (d.pop || 0) * 100)));
+      }
+      previsao = keys.slice(1, 5).map((data) => {
+        const temps = dias[data].map((d) => d.main.temp);
+        const pops = dias[data].map((d) => (d.pop || 0) * 100);
+        const climaInfo = dias[data][Math.floor(dias[data].length / 2)].weather[0];
+        const diaSemana = new Date(`${data}T12:00:00Z`)
+          .toLocaleDateString('pt-BR', { weekday: 'short', timeZone: 'UTC' })
+          .replace('.', '')
+          .toUpperCase();
+        return {
+          dia: diaSemana,
+          data_curta: formatShortDate(data),
+          min: Math.round(Math.min(...temps)),
+          max: Math.round(Math.max(...temps)),
+          chance_chuva: Math.round(Math.max(...pops)),
+          descricao: climaInfo.description,
+          condicao: climaInfo.main,
+          icone: climaInfo.icon,
+        };
+      });
     }
   } catch (_) {}
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const isDay = atual.sys?.sunrise && atual.sys?.sunset
+    ? nowSec >= atual.sys.sunrise && nowSec <= atual.sys.sunset
+    : true;
 
   return {
     fonte: 'openweather',
@@ -93,10 +135,22 @@ async function fetchOpenWeather(cidade, estado, apiKey) {
     estado,
     pais: atual.sys?.country || 'BR',
     temperatura: Math.round(atual.main.temp),
+    sensacao: Math.round(atual.main.feels_like ?? atual.main.temp),
+    min_hoje: Math.round(atual.main.temp_min ?? atual.main.temp),
+    max_hoje: Math.round(atual.main.temp_max ?? atual.main.temp),
+    umidade: atual.main.humidity ?? null,
+    vento_kmh: atual.wind?.speed !== undefined ? Math.round(atual.wind.speed * 3.6) : null,
+    chance_chuva: chanceChuvaHoje,
+    uv_max: null,
+    uv_nivel: null,
+    nascer_sol: unixToHHMM(atual.sys?.sunrise, tzOffset),
+    por_sol: unixToHHMM(atual.sys?.sunset, tzOffset),
+    is_day: isDay ? 1 : 0,
     descricao: atual.weather[0].description,
     condicao: atual.weather[0].main,
     icone: atual.weather[0].icon,
     previsao,
+    atualizado_em: Date.now(),
   };
 }
 
@@ -119,9 +173,13 @@ async function fetchOpenMeteo(cidade, estado) {
     geoCache[geoKey] = coords;
   }
 
-  const wRes = await fetchJsonWithTimeout(
-    `https://api.open-meteo.com/v1/forecast?latitude=${coords.lat}&longitude=${coords.lon}&current=temperature_2m,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min&timezone=America%2FSao_Paulo&forecast_days=4`
-  );
+  const wUrl =
+    `https://api.open-meteo.com/v1/forecast?latitude=${coords.lat}&longitude=${coords.lon}` +
+    `&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,weather_code,wind_speed_10m` +
+    `&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,uv_index_max,precipitation_probability_max` +
+    `&timezone=America%2FSao_Paulo&forecast_days=5`;
+
+  const wRes = await fetchJsonWithTimeout(wUrl);
   if (!wRes.ok || !wRes.data?.current) return null;
 
   const cur = wRes.data.current;
@@ -130,7 +188,7 @@ async function fetchOpenMeteo(cidade, estado) {
   const times = daily.time || [];
 
   const previsao = [];
-  for (let i = 1; i < Math.min(times.length, 4); i++) {
+  for (let i = 1; i < Math.min(times.length, 5); i++) {
     const info = mapWmo(daily.weather_code?.[i]);
     const diaSemana = new Date(`${times[i]}T12:00:00Z`)
       .toLocaleDateString('pt-BR', { weekday: 'short', timeZone: 'UTC' })
@@ -138,13 +196,17 @@ async function fetchOpenMeteo(cidade, estado) {
       .toUpperCase();
     previsao.push({
       dia: diaSemana,
+      data_curta: formatShortDate(times[i]),
       min: Math.round(daily.temperature_2m_min?.[i] ?? cur.temperature_2m),
       max: Math.round(daily.temperature_2m_max?.[i] ?? cur.temperature_2m),
+      chance_chuva: daily.precipitation_probability_max?.[i] ?? 0,
       descricao: info.desc,
       condicao: info.cond,
       icone: info.icon,
     });
   }
+
+  const uvHoje = daily.uv_index_max?.[0] !== undefined ? Math.round(daily.uv_index_max[0]) : null;
 
   return {
     fonte: 'open-meteo',
@@ -152,10 +214,22 @@ async function fetchOpenMeteo(cidade, estado) {
     estado,
     pais: 'BR',
     temperatura: Math.round(cur.temperature_2m),
+    sensacao: Math.round(cur.apparent_temperature ?? cur.temperature_2m),
+    min_hoje: Math.round(daily.temperature_2m_min?.[0] ?? cur.temperature_2m),
+    max_hoje: Math.round(daily.temperature_2m_max?.[0] ?? cur.temperature_2m),
+    umidade: cur.relative_humidity_2m !== undefined ? Math.round(cur.relative_humidity_2m) : null,
+    vento_kmh: cur.wind_speed_10m !== undefined ? Math.round(cur.wind_speed_10m) : null,
+    chance_chuva: daily.precipitation_probability_max?.[0] ?? 0,
+    uv_max: uvHoje,
+    uv_nivel: uvHoje !== null ? uvLabel(uvHoje) : null,
+    nascer_sol: extractTimeHHMM(daily.sunrise?.[0]),
+    por_sol: extractTimeHHMM(daily.sunset?.[0]),
+    is_day: cur.is_day === 0 ? 0 : 1,
     descricao: curInfo.desc,
     condicao: curInfo.cond,
     icone: curInfo.icon,
     previsao,
+    atualizado_em: Date.now(),
   };
 }
 
@@ -180,14 +254,12 @@ router.get('/:tvId', async (req, res) => {
     const apiKey = process.env.OPENWEATHER_API_KEY || '';
     let resposta = null;
 
-    // 1. Tenta OpenWeather se houver chave
     if (apiKey) {
       try {
         resposta = await fetchOpenWeather(cidade, estado, apiKey);
       } catch (_) {}
     }
 
-    // 2. Fallback automático gratuito e sem chave (Open-Meteo)
     if (!resposta) {
       try {
         resposta = await fetchOpenMeteo(cidade, estado);
@@ -200,7 +272,6 @@ router.get('/:tvId', async (req, res) => {
       return res.json(resposta);
     }
 
-    // 3. Se ambos falharem, devolve último cache válido
     if (cacheClima[cacheKey]) {
       return res.json({ ...cacheClima[cacheKey].data, stale: true });
     }

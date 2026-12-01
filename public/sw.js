@@ -1,9 +1,9 @@
-const SHELL_CACHE = 'samidia-shell-v3';
+const SHELL_CACHE = 'samidia-shell-v3-1';
 const SHELL_ASSETS = [
   '/player.html',
-  '/player.css?v=3.0.0',
-  '/player-modern.js?v=3.0.0',
-  '/player-legacy.js?v=3.0.0',
+  '/player.css?v=3.1.0',
+  '/player-modern.js?v=3.1.0',
+  '/player-legacy.js?v=3.1.0',
   '/img/fallback.jpg',
 ];
 

@@ -292,7 +292,7 @@ video::-webkit-media-controls-enclosure {
   line-height: 1.35;
 }
 
-/* Widget Clima (compatível com WebView antiga via display:table) */
+/* Widget Clima — Visual Broadcast TV (leve e compatível com WebView antiga via display:table) */
 .clima-full {
   position: absolute;
   top: 0;
@@ -302,96 +302,281 @@ video::-webkit-media-controls-enclosure {
   display: table;
   width: 100%;
   height: 100%;
-  background: #172554;
+  background: linear-gradient(135deg, #0b2447 0%, #19376d 50%, #1e40af 100%);
+  color: #ffffff;
+}
+
+.clima-theme-sun {
+  background: linear-gradient(135deg, #0c4a6e 0%, #0369a1 45%, #0284c7 80%, #f59e0b 145%);
+}
+
+.clima-theme-cloud {
+  background: linear-gradient(135deg, #0f172a 0%, #1e3a5f 55%, #334155 100%);
+}
+
+.clima-theme-rain {
+  background: linear-gradient(135deg, #090d16 0%, #172554 55%, #1e293b 100%);
+}
+
+.clima-theme-night {
+  background: linear-gradient(135deg, #020617 0%, #0f172a 55%, #1e1b4b 100%);
 }
 
 .clima-center {
   display: table-cell;
   vertical-align: middle;
   text-align: center;
-  padding: 32px;
+  padding: 24px 36px;
 }
 
 .clima-card {
   display: inline-block;
-  width: 78%;
-  max-width: 900px;
-  background: #1e3a8a;
-  border: 2px solid #3b82f6;
-  border-radius: 18px;
-  padding: 36px 44px;
+  width: 92%;
+  max-width: 1060px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  border-radius: 22px;
+  padding: 28px 36px;
   text-align: left;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
 }
 
-.clima-hoje {
+.clima-header {
+  display: table;
   width: 100%;
-  border-bottom: 1px solid #3b82f6;
-  padding-bottom: 24px;
-  margin-bottom: 24px;
-  overflow: hidden;
+  margin-bottom: 18px;
+}
+
+.clima-header-left {
+  display: table-cell;
+  vertical-align: middle;
+}
+
+.clima-header-right {
+  display: table-cell;
+  vertical-align: middle;
+  text-align: right;
+}
+
+.clima-badge {
+  display: inline-block;
+  background: rgba(59, 130, 246, 0.25);
+  border: 1px solid rgba(96, 165, 250, 0.45);
+  color: #bae6fd;
+  font-size: 13px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 1.4px;
+  padding: 5px 12px;
+  border-radius: 999px;
+}
+
+.clima-sun-times {
+  font-size: 15px;
+  color: #cbd5e1;
+  font-weight: 600;
+}
+
+.clima-hero {
+  display: table;
+  width: 100%;
+  padding-bottom: 22px;
+  margin-bottom: 20px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.22);
+}
+
+.clima-hero-icon {
+  display: table-cell;
+  vertical-align: middle;
+  width: 145px;
+  text-align: center;
+  padding-right: 16px;
+}
+
+.clima-hero-temp-col {
+  display: table-cell;
+  vertical-align: middle;
+  width: 230px;
+  padding-right: 24px;
+  border-right: 1px solid rgba(148, 163, 184, 0.22);
 }
 
 .clima-temp {
-  font-size: 84px;
+  font-size: 96px;
   font-weight: 700;
   color: #ffffff;
-  float: left;
-  margin-right: 32px;
-  line-height: 1;
+  line-height: 0.95;
+  letter-spacing: -3px;
 }
 
-.clima-info {
-  overflow: hidden;
+.clima-minmax {
+  margin-top: 8px;
+  font-size: 18px;
+  color: #e2e8f0;
+  font-weight: 600;
+}
+
+.clima-minmax .c-max {
+  color: #fbbf24;
+  margin-right: 12px;
+}
+
+.clima-minmax .c-min {
+  color: #7dd3fc;
+}
+
+.clima-hero-info {
+  display: table-cell;
+  vertical-align: middle;
+  padding-left: 28px;
 }
 
 .clima-cidade {
-  font-size: 32px;
+  font-size: 38px;
   font-weight: 700;
-  color: #93c5fd;
-  text-transform: uppercase;
+  color: #ffffff;
+  letter-spacing: 0.5px;
+  line-height: 1.1;
+}
+
+.clima-uf {
+  color: #60a5fa;
+  font-weight: 600;
 }
 
 .clima-desc {
   font-size: 24px;
-  color: #e2e8f0;
+  color: #bae6fd;
   margin-top: 6px;
   text-transform: capitalize;
+  font-weight: 500;
+}
+
+.clima-sensacao {
+  font-size: 17px;
+  color: #cbd5e1;
+  margin-top: 8px;
+}
+
+/* Grade de 4 métricas detalhadas */
+.clima-metrics {
+  display: table;
+  width: 100%;
+  table-layout: fixed;
+  margin-bottom: 20px;
+  border-collapse: separate;
+  border-spacing: 10px 0;
+  margin-left: -10px;
+  width: calc(100% + 20px);
+}
+
+.clima-metric-box {
+  display: table-cell;
+  background: rgba(30, 41, 59, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  border-radius: 14px;
+  padding: 14px 16px;
+  text-align: center;
+}
+
+.clima-metric-label {
+  font-size: 13px;
+  text-transform: uppercase;
+  letter-spacing: 0.8px;
+  color: #94a3b8;
+  margin-bottom: 6px;
+}
+
+.clima-metric-val {
+  font-size: 24px;
+  font-weight: 700;
+  color: #f8fafc;
+}
+
+.clima-metric-sub {
+  font-size: 13px;
+  color: #7dd3fc;
+  margin-top: 2px;
+}
+
+/* Previsão de 4 dias */
+.clima-prev-title {
+  font-size: 13px;
+  text-transform: uppercase;
+  letter-spacing: 1.2px;
+  color: #94a3b8;
+  font-weight: 700;
+  margin-bottom: 10px;
 }
 
 .clima-prev-table {
   display: table;
-  width: 100%;
+  width: calc(100% + 20px);
+  margin-left: -10px;
   table-layout: fixed;
+  border-collapse: separate;
+  border-spacing: 10px 0;
 }
 
 .clima-prev-col {
   display: table-cell;
+  background: rgba(15, 23, 42, 0.62);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  border-radius: 14px;
   text-align: center;
-  padding: 8px;
+  padding: 14px 10px;
+  vertical-align: top;
 }
 
 .clima-prev-dia {
-  font-size: 20px;
+  font-size: 17px;
   font-weight: 700;
   color: #93c5fd;
+  margin-bottom: 2px;
+}
+
+.clima-prev-data {
+  font-size: 12px;
+  color: #94a3b8;
   margin-bottom: 8px;
 }
 
 .clima-prev-ico {
-  font-size: 36px;
+  height: 46px;
   margin-bottom: 6px;
 }
 
+.clima-prev-desc {
+  font-size: 12px;
+  color: #cbd5e1;
+  text-transform: capitalize;
+  margin-bottom: 8px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .clima-prev-temp {
-  font-size: 24px;
+  font-size: 22px;
   font-weight: 700;
-  color: #ffffff;
+  color: #fbbf24;
 }
 
 .clima-prev-min {
-  font-size: 18px;
-  color: #bfdbfe;
-  font-weight: 400;
+  font-size: 17px;
+  color: #7dd3fc;
+  font-weight: 600;
+  margin-left: 6px;
+}
+
+.clima-prev-rain {
+  display: inline-block;
+  margin-top: 6px;
+  font-size: 12px;
+  color: #bae6fd;
+  background: rgba(14, 165, 233, 0.2);
+  padding: 2px 8px;
+  border-radius: 999px;
 }
 
 /* Tela de Pareamento Inteligente */

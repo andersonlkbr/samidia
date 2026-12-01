@@ -443,7 +443,10 @@
         const c = await res.json();
         if (c && c.cidade && c.temperatura !== undefined) {
           state.clima = c;
-          rodapeDirEl.textContent = `${c.cidade} ${c.temperatura}°C`;
+          const extras = [];
+          if (c.sensacao !== undefined && c.sensacao !== null) extras.push(`Sensação ${c.sensacao}°`);
+          if (c.umidade !== undefined && c.umidade !== null) extras.push(`💧 ${c.umidade}%`);
+          rodapeDirEl.textContent = `${c.cidade} ${c.temperatura}°C${extras.length ? ' • ' + extras.join(' • ') : ''}`;
           return;
         }
       }
@@ -780,12 +783,33 @@
     armWatchdog((state.config.noticias_duracao || 10) * 1000, tocar);
   }
 
-  function getClimaIcon(cond) {
+  function getClimaThemeClass(c) {
+    if (c && c.is_day === 0) return 'clima-theme-night';
+    const d = String((c && (c.condicao || c.descricao)) || '').toLowerCase();
+    if (d.includes('rain') || d.includes('chuva') || d.includes('thunder') || d.includes('tempest')) return 'clima-theme-rain';
+    if (d.includes('clear') || d.includes('limpo') || d.includes('sol')) return 'clima-theme-sun';
+    return 'clima-theme-cloud';
+  }
+
+  function getClimaSvg(cond, size, isDay = 1) {
+    const s = size || 96;
     const d = String(cond || '').toLowerCase();
-    if (d.includes('rain') || d.includes('chuva')) return '🌧️';
-    if (d.includes('clear') || d.includes('limpo') || d.includes('sol')) return '☀️';
-    if (d.includes('thunder') || d.includes('tempest')) return '⚡';
-    return '⛅';
+    if (d.includes('thunder') || d.includes('tempest')) {
+      return `<svg width="${s}" height="${s}" viewBox="0 0 64 64"><path d="M18 42h29a10 10 0 0 0 2-19.8A15 15 0 0 0 20 18a11 11 0 0 0-2 24z" fill="#94a3b8"/><polygon points="34,36 26,50 32,50 28,60 40,45 34,45" fill="#fbbf24"/></svg>`;
+    }
+    if (d.includes('rain') || d.includes('chuva') || d.includes('garoa')) {
+      return `<svg width="${s}" height="${s}" viewBox="0 0 64 64"><path d="M18 39h29a10 10 0 0 0 2-19.8A15 15 0 0 0 20 15a11 11 0 0 0-2 24z" fill="#cbd5e1"/><line x1="23" y1="45" x2="20" y2="55" stroke="#38bdf8" stroke-width="3" stroke-linecap="round"/><line x1="33" y1="45" x2="30" y2="55" stroke="#38bdf8" stroke-width="3" stroke-linecap="round"/><line x1="43" y1="45" x2="40" y2="55" stroke="#38bdf8" stroke-width="3" stroke-linecap="round"/></svg>`;
+    }
+    if (d.includes('clear') || d.includes('limpo') || d.includes('sol')) {
+      if (isDay === 0) {
+        return `<svg width="${s}" height="${s}" viewBox="0 0 64 64"><path d="M40 14a18 18 0 1 0 10 32 15 15 0 0 1-10-32z" fill="#fde68a"/><circle cx="46" cy="18" r="2" fill="#fff"/><circle cx="52" cy="26" r="1.5" fill="#fff"/></svg>`;
+      }
+      return `<svg width="${s}" height="${s}" viewBox="0 0 64 64"><circle cx="32" cy="32" r="14" fill="#fbbf24"/><g stroke="#fde047" stroke-width="3.5" stroke-linecap="round"><line x1="32" y1="6" x2="32" y2="12"/><line x1="32" y1="52" x2="32" y2="58"/><line x1="6" y1="32" x2="12" y2="32"/><line x1="52" y1="32" x2="58" y2="32"/><line x1="14" y1="14" x2="18" y2="18"/><line x1="46" y1="46" x2="50" y2="50"/><line x1="14" y1="50" x2="18" y2="46"/><line x1="46" y1="18" x2="50" y2="14"/></g></svg>`;
+    }
+    if (d.includes('partly') || d.includes('parcial')) {
+      return `<svg width="${s}" height="${s}" viewBox="0 0 64 64"><circle cx="24" cy="24" r="10" fill="#fbbf24"/><path d="M22 48h25a9 9 0 0 0 1.5-17.8A13 13 0 0 0 24 27a9.5 9.5 0 0 0-2 21z" fill="#e2e8f0"/></svg>`;
+    }
+    return `<svg width="${s}" height="${s}" viewBox="0 0 64 64"><path d="M16 46h32a11 11 0 0 0 2-21.8A16 16 0 0 0 19 20a12 12 0 0 0-3 26z" fill="#cbd5e1"/></svg>`;
   }
 
   function renderClima() {
@@ -793,31 +817,86 @@
     releaseActiveMedia();
     clearWatchdog();
     const c = state.clima;
-    state.midiaAtual = `Clima: ${c.cidade}`;
+    state.midiaAtual = `Clima: ${c.cidade} ${c.temperatura}°C`;
+
+    const themeCls = getClimaThemeClass(c);
+    const sunTimes =
+      c.nascer_sol && c.por_sol
+        ? `🌅 ${escapeHtml(c.nascer_sol)} &nbsp;•&nbsp; 🌇 ${escapeHtml(c.por_sol)}`
+        : '';
+
+    const minMaxHtml =
+      c.max_hoje !== undefined && c.min_hoje !== undefined
+        ? `<div class="clima-minmax"><span class="c-max">↑ ${escapeHtml(c.max_hoje)}°</span><span class="c-min">↓ ${escapeHtml(c.min_hoje)}°</span></div>`
+        : '';
+
+    const sensacaoHtml =
+      c.sensacao !== undefined && c.sensacao !== null
+        ? `<div class="clima-sensacao">Sensação térmica: <b>${escapeHtml(c.sensacao)}°C</b></div>`
+        : '';
+
+    const metricsHtml = `
+      <div class="clima-metrics">
+        <div class="clima-metric-box">
+          <div class="clima-metric-label">💧 Umidade</div>
+          <div class="clima-metric-val">${c.umidade !== null && c.umidade !== undefined ? escapeHtml(c.umidade) + '%' : '--'}</div>
+          <div class="clima-metric-sub">Ar relativo</div>
+        </div>
+        <div class="clima-metric-box">
+          <div class="clima-metric-label">💨 Vento</div>
+          <div class="clima-metric-val">${c.vento_kmh !== null && c.vento_kmh !== undefined ? escapeHtml(c.vento_kmh) + ' km/h' : '--'}</div>
+          <div class="clima-metric-sub">Velocidade</div>
+        </div>
+        <div class="clima-metric-box">
+          <div class="clima-metric-label">☔ Chuva Hoje</div>
+          <div class="clima-metric-val">${c.chance_chuva !== null && c.chance_chuva !== undefined ? escapeHtml(c.chance_chuva) + '%' : '0%'}</div>
+          <div class="clima-metric-sub">Probabilidade</div>
+        </div>
+        <div class="clima-metric-box">
+          <div class="clima-metric-label">☀️ Índice UV</div>
+          <div class="clima-metric-val">${c.uv_max !== null && c.uv_max !== undefined ? escapeHtml(c.uv_max) : '--'}</div>
+          <div class="clima-metric-sub">${escapeHtml(c.uv_nivel || 'Radiação solar')}</div>
+        </div>
+      </div>`;
+
     const prevHtml = (c.previsao || [])
       .map(
         (d) => `
       <div class="clima-prev-col">
         <div class="clima-prev-dia">${escapeHtml(d.dia)}</div>
-        <div class="clima-prev-ico">${getClimaIcon(d.condicao || d.descricao)}</div>
+        <div class="clima-prev-data">${escapeHtml(d.data_curta || '')}</div>
+        <div class="clima-prev-ico">${getClimaSvg(d.condicao || d.descricao, 44, 1)}</div>
+        <div class="clima-prev-desc">${escapeHtml(d.descricao || '')}</div>
         <div class="clima-prev-temp">${escapeHtml(d.max)}° <span class="clima-prev-min">${escapeHtml(d.min)}°</span></div>
+        ${d.chance_chuva !== undefined ? `<div class="clima-prev-rain">☔ ${escapeHtml(d.chance_chuva)}%</div>` : ''}
       </div>`
       )
       .join('');
 
     conteudoEl.innerHTML = `
-      <div class="clima-full"><div class="clima-center"><div class="clima-card">
-        <div class="clima-hoje">
-          <div class="clima-temp">${escapeHtml(c.temperatura)}°</div>
-          <div class="clima-info">
-            <div class="clima-cidade">${escapeHtml(c.cidade)}${c.estado ? ' - ' + escapeHtml(c.estado) : ''}</div>
+      <div class="clima-full ${themeCls}"><div class="clima-center"><div class="clima-card">
+        <div class="clima-header">
+          <div class="clima-header-left"><span class="clima-badge">Previsão do Tempo</span></div>
+          <div class="clima-header-right"><span class="clima-sun-times">${sunTimes}</span></div>
+        </div>
+        <div class="clima-hero">
+          <div class="clima-hero-icon">${getClimaSvg(c.condicao || c.descricao, 118, c.is_day)}</div>
+          <div class="clima-hero-temp-col">
+            <div class="clima-temp">${escapeHtml(c.temperatura)}°</div>
+            ${minMaxHtml}
+          </div>
+          <div class="clima-hero-info">
+            <div class="clima-cidade">${escapeHtml(c.cidade)}${c.estado ? ' <span class="clima-uf">' + escapeHtml(c.estado) + '</span>' : ''}</div>
             <div class="clima-desc">${escapeHtml(c.descricao || '')}</div>
+            ${sensacaoHtml}
           </div>
         </div>
+        ${metricsHtml}
+        <div class="clima-prev-title">Próximos Dias</div>
         <div class="clima-prev-table">${prevHtml}</div>
       </div></div></div>`;
     conteudoEl.style.opacity = '1';
-    armWatchdog((state.config.clima_duracao || 9) * 1000, tocar);
+    armWatchdog((state.config.clima_duracao || 12) * 1000, tocar);
   }
 
   function tocar() {
