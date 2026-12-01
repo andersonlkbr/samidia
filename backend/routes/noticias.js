@@ -283,7 +283,7 @@ async function buscarNoticiasRegionais({
           regiao_label: item.__localMatch && cidade ? `${cidade}${estadoInfo ? '/' + estadoInfo.uf : ''}` : regiaoBadge,
           escopo: finalEscopo,
           local_match: Boolean(item.__localMatch),
-          imagem: imagem || '/img/fallback.jpg',
+          imagem: imagem || null,
           publicado_em: item.pubDate || null,
         });
         addedFromFeed++;

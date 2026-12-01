@@ -372,18 +372,56 @@
       const data = await res.json();
 
       if (data && Array.isArray(data.playlist) && data.playlist.length > 0) {
+        const realItems = data.playlist.filter((i) => i.id !== 'fallback');
+        const nextPlaylist = realItems.length > 0 ? realItems : data.playlist;
         const isFirstLoad = state.activePlaylist.length === 0;
         const wasOnlyFallback =
           state.activePlaylist.length === 1 && state.activePlaylist[0].id === 'fallback';
         const prevStatus = state.statusPlayer;
 
+        // Se estava vazio ou só no fallback e chegaram mídias reais, ativa e reproduz IMEDIATAMENTE
+        // enquanto faz o cache offline das mídias em paralelo em segundo plano
+        if ((isFirstLoad || wasOnlyFallback) && realItems.length > 0) {
+          state.activePlaylist = nextPlaylist;
+          state.activeVersion = data.version || String(Date.now());
+          state.etag = newEtag;
+          if (data.config) state.config = { ...state.config, ...data.config };
+          state.progressoSync = 100;
+          state.ultimoErro = null;
+          state.backoffMs = 5000;
+          lsSet('playlist_cache', JSON.stringify({
+            version: state.activeVersion,
+            playlist: state.activePlaylist,
+            config: state.config,
+          }));
+          applyLayoutConfig();
+          state.indice = 0;
+          tocar();
+
+          // Cache offline em segundo plano sem travar a primeira exibição
+          const bgUrls = [];
+          nextPlaylist.forEach((p) => {
+            if ((p.tipo === 'imagem' || p.tipo === 'video') && p.url) bgUrls.push({ url: p.url, sha256: p.sha256 });
+            if (Array.isArray(p.cache_assets)) p.cache_assets.forEach((u) => { if (u) bgUrls.push({ url: u, sha256: null }); });
+          });
+          (async () => {
+            for (const b of bgUrls) await cacheMediaUrl(b.url, b.sha256);
+            cleanupOrphanMedia(bgUrls.map((b) => b.url));
+          })();
+
+          syncNoticias();
+          syncClima();
+          scheduleNextSync();
+          return;
+        }
+
         // Baixar conteúdos da NOVA playlist + assets das telas dinâmicas em background SEM interromper a playlist atual!
         state.statusPlayer = 'sincronizando';
         state.progressoSync = 0;
 
-        const mediaItems = data.playlist.filter((i) => (i.tipo === 'imagem' || i.tipo === 'video') && i.url && i.id !== 'fallback');
+        const mediaItems = nextPlaylist.filter((i) => (i.tipo === 'imagem' || i.tipo === 'video') && i.url && i.id !== 'fallback');
         const dynAssetUrls = [];
-        data.playlist.forEach((i) => {
+        nextPlaylist.forEach((i) => {
           if (i.tipo === 'dynamic_screen' && Array.isArray(i.cache_assets)) {
             i.cache_assets.forEach((u) => { if (u) dynAssetUrls.push(u); });
           }
@@ -406,7 +444,7 @@
         }
 
         // Ativação atômica: não substitui uma playlist funcional por uma completamente quebrada
-        const hasNonBinaryItems = data.playlist.some((i) => i.tipo !== 'imagem' && i.tipo !== 'video');
+        const hasNonBinaryItems = nextPlaylist.some((i) => i.tipo !== 'imagem' && i.tipo !== 'video');
         if (!isFirstLoad && !wasOnlyFallback && !hasNonBinaryItems && mediaItems.length > 0 && failedCount === mediaItems.length) {
           state.statusPlayer = prevStatus;
           state.progressoSync = 100;
@@ -415,7 +453,7 @@
           return;
         }
 
-        state.activePlaylist = data.playlist;
+        state.activePlaylist = nextPlaylist;
         state.activeVersion = data.version || String(Date.now());
         state.etag = newEtag;
         if (data.config) state.config = { ...state.config, ...data.config };
@@ -830,9 +868,10 @@
     const badgeTxt = n.regiao_label && !fonteBase.toLowerCase().includes(String(n.regiao_label).toLowerCase())
       ? `${fonteBase} • ${n.regiao_label}`
       : fonteBase;
+    const hasPhoto = Boolean(n.imagem && !String(n.imagem).includes('fallback.jpg'));
     conteudoEl.innerHTML = `
-      <div class="noticia-full">
-        <img class="noticia-img" src="${escapeHtml(n.imagem || '/img/fallback.jpg')}" alt="" />
+      <div class="noticia-full" style="${hasPhoto ? '' : 'background:linear-gradient(135deg,#0f172a 0%,#1e293b 55%,#0c4a6e 100%);'}">
+        ${hasPhoto ? `<img class="noticia-img" src="${escapeHtml(n.imagem)}" alt="" />` : ''}
         <div class="noticia-overlay">
           <div class="noticia-badge">${escapeHtml(badgeTxt)}</div>
           <div class="noticia-titulo">${escapeHtml(n.titulo)}</div>
@@ -1095,19 +1134,25 @@
     updateClock();
     state.clockTimer = setInterval(updateClock, 1000);
 
-    // Offline-first: inicia imediatamente com a última playlist válida local
+    // Offline-first: inicia imediatamente com a última playlist REAL válida local
+    // (não exibe fallback antigo em cache antes de consultar o servidor)
     const cached = safeParse(lsGet('playlist_cache'), null);
-    if (cached && Array.isArray(cached.playlist) && cached.playlist.length) {
-      state.activePlaylist = cached.playlist;
+    const cachedReal =
+      cached && Array.isArray(cached.playlist)
+        ? cached.playlist.filter((i) => i.id !== 'fallback')
+        : [];
+    if (cachedReal.length > 0) {
+      state.activePlaylist = cachedReal;
       state.activeVersion = cached.version || 'cached';
       if (cached.config) state.config = { ...state.config, ...cached.config };
       applyLayoutConfig();
       tocar();
     } else {
+      if (cached && cached.config) state.config = { ...state.config, ...cached.config };
       applyLayoutConfig();
     }
 
-    syncPlaylist(!cached);
+    syncPlaylist(cachedReal.length === 0);
     syncClima();
     sendHeartbeat();
 

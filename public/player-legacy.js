@@ -734,10 +734,12 @@
       ? (fonteBase + ' • ' + n.regiao_label)
       : fonteBase;
 
+    var hasPhoto = Boolean(n.imagem && String(n.imagem).indexOf('fallback.jpg') === -1);
     var div = doc.createElement('div');
     div.className = 'noticia-full';
+    if (!hasPhoto) div.style.background = '#0f172a';
     div.innerHTML =
-      '<img class="noticia-img" src="' + escapeHtml(n.imagem || '/img/fallback.jpg') + '" alt="" />' +
+      (hasPhoto ? '<img class="noticia-img" src="' + escapeHtml(n.imagem) + '" alt="" />' : '') +
       '<div class="noticia-overlay">' +
       '<div class="noticia-badge">' + escapeHtml(badgeTxt) + '</div>' +
       '<div class="noticia-titulo">' + escapeHtml(n.titulo || '') + '</div>' +
@@ -1015,23 +1017,31 @@
     updateClock();
     state.clockTimer = setInterval(updateClock, 1000);
 
-    // Carrega última playlist válida salva localmente (início instantâneo mesmo offline!)
+    // Carrega última playlist REAL válida salva localmente (não exibe fallback antigo antes de consultar o servidor)
     var cached = safeJsonParse(lsGet('playlist_cache'), null);
+    var cachedReal = [];
     if (cached && cached.playlist && cached.playlist.length > 0) {
-      state.playlist = cached.playlist;
-      state.playlistVersion = cached.version || 'cached';
-      if (cached.config) {
-        for (var k in cached.config) {
-          if (cached.config.hasOwnProperty(k)) state.config[k] = cached.config[k];
+      for (var ci = 0; ci < cached.playlist.length; ci++) {
+        if (cached.playlist[ci] && cached.playlist[ci].id !== 'fallback') {
+          cachedReal.push(cached.playlist[ci]);
         }
       }
+    }
+    if (cached && cached.config) {
+      for (var k in cached.config) {
+        if (cached.config.hasOwnProperty(k)) state.config[k] = cached.config[k];
+      }
+    }
+    if (cachedReal.length > 0) {
+      state.playlist = cachedReal;
+      state.playlistVersion = cached.version || 'cached';
       applyLayoutConfig();
       tocar();
     } else {
       applyLayoutConfig();
     }
 
-    syncPlaylist(!cached);
+    syncPlaylist(cachedReal.length === 0);
     syncClima();
     sendHeartbeat();
 

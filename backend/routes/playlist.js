@@ -238,6 +238,7 @@ router.get('/:tv', autenticarDispositivo, async (req, res) => {
 
     // Deduplicar e montar manifesto final
     const seen = new Set();
+    const seenDynamicIds = new Set();
     const playlist = [];
     const shuffle = normais.some((c) => c.modo_reproducao === 'aleatorio') && modoAtivo === 'normal';
 
@@ -248,6 +249,9 @@ router.get('/:tv', autenticarDispositivo, async (req, res) => {
       const tipo = m.tipo || 'imagem';
 
       if (tipo === 'dynamic_screen') {
+        const dynRefId = m._telaRow?.id || m.tela_dinamica_id;
+        if (dynRefId && seenDynamicIds.has(dynRefId)) continue;
+
         const telaRow =
           m._telaRow ||
           (m.tela_dinamica_id
@@ -255,6 +259,7 @@ router.get('/:tv', autenticarDispositivo, async (req, res) => {
             : null);
         const dyn = await resolveDynamicPayload(telaRow, tvRow?.empresa_id, zoned);
         if (!dyn) continue; // Tela dinâmica desativada ou fora do agendamento
+        seenDynamicIds.add(dyn.id);
 
         playlist.push({
           id: m.id,
