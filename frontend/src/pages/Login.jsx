@@ -27,7 +27,7 @@ export default function Login() {
       toast.success('Login realizado com sucesso!');
       navigate('/dashboard');
     } catch (error) {
-      toast.error(error.response?.data?.message || 'Erro ao realizar login');
+      toast.error(error.response?.data?.erro || error.response?.data?.error || error.response?.data?.message || 'Erro ao realizar login');
     } finally {
       setIsLoading(false);
     }

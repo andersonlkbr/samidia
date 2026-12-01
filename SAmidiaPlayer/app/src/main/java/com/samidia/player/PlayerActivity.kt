@@ -3,77 +3,152 @@ package com.samidia.player
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.AudioManager
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
-import android.os.PowerManager
+import android.os.Handler
+import android.os.Looper
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.WindowManager
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.VideoView
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.OutputStreamWriter
+import java.net.HttpURLConnection
+import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.concurrent.thread
 
 class PlayerActivity : AppCompatActivity() {
 
+    private lateinit var videoView: VideoView
+    private lateinit var imageView: ImageView
+    private lateinit var textContainer: LinearLayout
+    private lateinit var textTitle: TextView
+    private lateinit var textBody: TextView
     private lateinit var webView: WebView
-    private var wakeLock: PowerManager.WakeLock? = null
-    
+    private lateinit var footerBar: LinearLayout
+    private lateinit var tvClock: TextView
+    private lateinit var tvWeather: TextView
+    private lateinit var cacheManager: MediaCacheManager
+
+    private val handler = Handler(Looper.getMainLooper())
+    private val startTimeMs = System.currentTimeMillis()
+
+    private var serverUrl = ""
+    private var tvId = ""
+    private var deviceToken = ""
+
+    private var activePlaylist = JSONArray()
+    private var activeConfig = JSONObject()
+    private var activeVersion = "local"
+    private var lastEtag: String? = null
+    private var currentIndex = 0
+    private var currentBitmap: Bitmap? = null
+    private var currentMediaName = ""
+    private var statusPlayer = "aguardando"
+    private var syncProgress = 100
+    private var lastError: String? = null
+    private var consecutiveFailures = 0
+
     private var tapCount = 0
     private var lastTapTime = 0L
-    private val RESET_TAP_TIMEOUT = 3000L
+    private var dpadOkCount = 0
+    private var lastDpadTime = 0L
+
+    private var watchdogRunnable: Runnable? = null
+    private val clockRunnable = object : Runnable {
+        override fun run() {
+            updateClock()
+            handler.postDelayed(this, 1000)
+        }
+    }
+    private val heartbeatRunnable = object : Runnable {
+        override fun run() {
+            sendHeartbeat()
+            val sec = activeConfig.optInt("heartbeat_interval", 30).coerceAtLeast(10)
+            handler.postDelayed(this, sec * 1000L)
+        }
+    }
+    private val syncRunnable = object : Runnable {
+        override fun run() {
+            syncPlaylistFromServer(false)
+            val sec = activeConfig.optInt("sync_interval", 120).coerceAtLeast(30)
+            handler.postDelayed(this, sec * 1000L)
+        }
+    }
+    private val weatherRunnable = object : Runnable {
+        override fun run() {
+            fetchWeather()
+            handler.postDelayed(this, 10 * 60 * 1000L)
+        }
+    }
 
     @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // Mantém tela sempre ligada de forma nativa e segura
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         setContentView(R.layout.activity_player)
-
-        val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
-        wakeLock = powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SAmidiaPlayer::ScreenWakeLock")
-        wakeLock?.acquire()
-
         hideSystemUI()
 
+        cacheManager = MediaCacheManager(this)
+        videoView = findViewById(R.id.nativeVideoView)
+        imageView = findViewById(R.id.nativeImageView)
+        textContainer = findViewById(R.id.nativeTextContainer)
+        textTitle = findViewById(R.id.nativeTextTitle)
+        textBody = findViewById(R.id.nativeTextBody)
         webView = findViewById(R.id.webView)
-        
-        val settings = webView.settings
-        settings.javaScriptEnabled = true
-        settings.domStorageEnabled = true
-        settings.mediaPlaybackRequiresUserGesture = false
-        settings.allowFileAccess = true
-        settings.cacheMode = WebSettings.LOAD_DEFAULT
-        
+        footerBar = findViewById(R.id.footerBar)
+        tvClock = findViewById(R.id.tvClock)
+        tvWeather = findViewById(R.id.tvWeather)
+
+        webView.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            cacheMode = WebSettings.LOAD_DEFAULT
+        }
         webView.webViewClient = WebViewClient()
 
         val prefs = getSharedPreferences("SAmidiaPrefs", Context.MODE_PRIVATE)
-        val serverUrl = prefs.getString("serverUrl", "")
-        val tvId = prefs.getString("tvId", "")
+        serverUrl = prefs.getString("serverUrl", "") ?: ""
+        tvId = prefs.getString("tvId", "") ?: ""
+        deviceToken = prefs.getString("deviceToken", "") ?: ""
 
-        if (serverUrl.isNullOrEmpty() || tvId.isNullOrEmpty()) {
+        if (serverUrl.isEmpty() || tvId.isEmpty()) {
             goBackToSetup()
             return
         }
 
-        webView.loadUrl("$serverUrl/player.html?tv=$tvId")
-
-        // Hidden reset logic: 5 taps in top-right corner
-        webView.setOnTouchListener { _, event ->
+        // Toque secreto (5 toques canto superior direito)
+        val root = findViewById<View>(R.id.rootContainer)
+        root.setOnTouchListener { v, event ->
             if (event.action == MotionEvent.ACTION_DOWN) {
-                val x = event.x
-                val y = event.y
-                val width = webView.width
-                
-                // Top-Right corner (e.g., x > width - 150, y < 150)
-                if (x > width - 150 && y < 150) {
-                    val currentTime = System.currentTimeMillis()
-                    if (currentTime - lastTapTime > RESET_TAP_TIMEOUT) {
-                        tapCount = 1
-                    } else {
-                        tapCount++
-                    }
-                    lastTapTime = currentTime
-
+                if (event.x > v.width - 150 && event.y < 150) {
+                    val now = System.currentTimeMillis()
+                    tapCount = if (now - lastTapTime > 3000) 1 else tapCount + 1
+                    lastTapTime = now
                     if (tapCount >= 5) {
-                        goBackToSetup()
+                        tapCount = 0
+                        showQuickMenu()
                     }
                 } else {
                     tapCount = 0
@@ -81,44 +156,522 @@ class PlayerActivity : AppCompatActivity() {
             }
             false
         }
+
+        // Offline-first: carrega imediatamente última playlist salva no disco
+        val cached = cacheManager.loadActiveManifest()
+        if (cached != null && cached.optJSONArray("playlist")?.length() ?: 0 > 0) {
+            activePlaylist = cached.getJSONArray("playlist")
+            activeConfig = cached.optJSONObject("config") ?: JSONObject()
+            activeVersion = cached.optString("version", "cached")
+            applyConfig()
+            playNext()
+        } else {
+            showContingency("Sincronizando conteúdos com o servidor...")
+        }
+
+        handler.post(clockRunnable)
+        handler.post(weatherRunnable)
+        handler.post(heartbeatRunnable)
+        syncPlaylistFromServer(cached == null)
+        handler.postDelayed(syncRunnable, 120_000L)
+    }
+
+    private fun resolveFullUrl(rawUrl: String): String {
+        return if (rawUrl.startsWith("http://") || rawUrl.startsWith("https://")) rawUrl
+        else "$serverUrl${if (rawUrl.startsWith("/")) rawUrl else "/$rawUrl"}"
+    }
+
+    private fun syncPlaylistFromServer(forceRestart: Boolean) {
+        thread {
+            try {
+                val perfil = activeConfig.optString("perfil_video", BuildConfig.PLAYER_PROFILE)
+                val conn = URL("$serverUrl/api/playlist/$tvId?perfil=$perfil").openConnection() as HttpURLConnection
+                conn.connectTimeout = 15000
+                conn.readTimeout = 15000
+                if (deviceToken.isNotEmpty()) conn.setRequestProperty("X-Device-Token", deviceToken)
+                if (!lastEtag.isNullOrEmpty()) conn.setRequestProperty("If-None-Match", lastEtag)
+
+                val code = conn.responseCode
+                if (code == 401) {
+                    val errText = conn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
+                    if (errText.contains("revogado")) {
+                        runOnUiThread { goBackToSetup() }
+                    }
+                    return@thread
+                }
+                if (code == 304) return@thread
+                if (code != 200) return@thread
+
+                val newEtag = conn.getHeaderField("ETag")
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                val json = JSONObject(body)
+                val newPlaylist = json.optJSONArray("playlist") ?: return@thread
+                if (newPlaylist.length() == 0) return@thread
+
+                // Download em segundo plano SEM interromper a playlist atual (ativação atômica)
+                statusPlayer = "sincronizando"
+                syncProgress = 0
+                val urlsToKeep = mutableSetOf<String>()
+                var totalDownloads = 0
+                var failedDownloads = 0
+
+                for (i in 0 until newPlaylist.length()) {
+                    val item = newPlaylist.getJSONObject(i)
+                    val tipo = item.optString("tipo")
+                    val rawUrl = item.optString("url", "")
+                    if ((tipo == "imagem" || tipo == "video") && rawUrl.isNotEmpty()) {
+                        totalDownloads++
+                        val full = resolveFullUrl(rawUrl)
+                        urlsToKeep.add(full)
+                        val sha = item.optString("sha256", "")
+                        val file = cacheManager.downloadIfNeeded(full, sha.ifEmpty { null })
+                        if (file == null) failedDownloads++
+                        syncProgress = ((i + 1) * 100) / newPlaylist.length()
+                    }
+                }
+
+                // Não substitui playlist funcional por playlist completamente falha
+                if (activePlaylist.length() > 0 && totalDownloads > 0 && failedDownloads == totalDownloads) {
+                    statusPlayer = "reproduzindo"
+                    syncProgress = 100
+                    lastError = "Falha ao baixar novas mídias; mantendo playlist anterior."
+                    return@thread
+                }
+
+                cacheManager.saveActiveManifest(body)
+                cacheManager.cleanupOrphans(urlsToKeep)
+                lastEtag = newEtag
+
+                runOnUiThread {
+                    val wasEmpty = activePlaylist.length() == 0
+                    activePlaylist = newPlaylist
+                    activeConfig = json.optJSONObject("config") ?: JSONObject()
+                    activeVersion = json.optString("version", "v3")
+                    syncProgress = 100
+                    lastError = null
+                    applyConfig()
+                    if (wasEmpty || forceRestart) {
+                        currentIndex = 0
+                        playNext()
+                    }
+                }
+            } catch (_: Exception) {
+                // Offline: continua exibindo playlist local
+            }
+        }
+    }
+
+    private fun applyConfig() {
+        val orient = activeConfig.optString("orientacao", "horizontal")
+        requestedOrientation = if (orient == "vertical") {
+            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        }
+
+        val showClock = activeConfig.optBoolean("exibir_relogio", true)
+        val showWeather = activeConfig.optBoolean("exibir_clima", true)
+        footerBar.visibility = if (!showClock && !showWeather) View.GONE else View.VISIBLE
+
+        val fit = activeConfig.optString("modo_exibicao", "cover")
+        imageView.scaleType = when (fit) {
+            "contain" -> ImageView.ScaleType.FIT_CENTER
+            "fill" -> ImageView.ScaleType.FIT_XY
+            "center" -> ImageView.ScaleType.CENTER_INSIDE
+            else -> ImageView.ScaleType.CENTER_CROP
+        }
+    }
+
+    private fun clearActiveViews() {
+        watchdogRunnable?.let { handler.removeCallbacks(it) }
+        watchdogRunnable = null
+
+        try {
+            if (videoView.isPlaying) videoView.stopPlayback()
+        } catch (_: Exception) {}
+        videoView.visibility = View.GONE
+
+        imageView.setImageDrawable(null)
+        currentBitmap?.let { if (!it.isRecycled) it.recycle() }
+        currentBitmap = null
+        imageView.visibility = View.GONE
+
+        textContainer.visibility = View.GONE
+        webView.loadUrl("about:blank")
+        webView.visibility = View.GONE
+    }
+
+    private fun armWatchdog(ms: Long, action: () -> Unit) {
+        watchdogRunnable?.let { handler.removeCallbacks(it) }
+        val r = Runnable { action() }
+        watchdogRunnable = r
+        handler.postDelayed(r, ms)
+    }
+
+    private fun playNext() {
+        clearActiveViews()
+        if (activePlaylist.length() == 0) {
+            showContingency("Aguardando conteúdo do painel...")
+            return
+        }
+
+        val aleatorio = activeConfig.optBoolean("aleatorio", false)
+        val idx = if (aleatorio && activePlaylist.length() > 1) {
+            (0 until activePlaylist.length()).random()
+        } else {
+            val i = currentIndex % activePlaylist.length()
+            currentIndex = (i + 1) % activePlaylist.length()
+            i
+        }
+
+        val item = activePlaylist.getJSONObject(idx)
+        val id = item.optString("id", "")
+        val campanhaId = item.optString("campanha_id", "")
+        val tipo = item.optString("tipo", "imagem")
+        val nome = item.optString("nome", id)
+        val rawUrl = item.optString("url", "")
+        val durSec = item.optInt("duracao", if (tipo == "video") 20 else 10).coerceAtLeast(3)
+        val inicioMs = System.currentTimeMillis()
+
+        currentMediaName = nome
+        statusPlayer = "reproduzindo"
+
+        fun reportEnd(ok: Boolean, err: String? = null) {
+            if (ok) {
+                consecutiveFailures = 0
+                lastError = null
+            } else {
+                consecutiveFailures++
+                lastError = err
+            }
+            if (id != "fallback") {
+                val fimMs = System.currentTimeMillis()
+                cacheManager.enqueuePoP(JSONObject().apply {
+                    put("evento_id", "and_${inicioMs}_${(1000..999999).random()}")
+                    put("tv_id", tvId)
+                    if (campanhaId.isNotEmpty()) put("campanha_id", campanhaId)
+                    put("midia_id", id)
+                    put("tipo", tipo)
+                    put("inicio", inicioMs)
+                    put("fim", fimMs)
+                    put("duracao", ((fimMs - inicioMs) / 1000L).toInt())
+                    put("concluida", ok)
+                    if (!err.isNullOrEmpty()) put("erro", err)
+                })
+            }
+            if (!ok && consecutiveFailures >= maxOf(activePlaylist.length(), 3)) {
+                showContingency("Aguardando mídias válidas...")
+            } else {
+                playNext()
+            }
+        }
+
+        when (tipo) {
+            "texto" -> {
+                textTitle.text = nome
+                textBody.text = item.optString("conteudo_texto", "")
+                textContainer.visibility = View.VISIBLE
+                armWatchdog(durSec * 1000L) { reportEnd(true) }
+            }
+            "html" -> {
+                webView.visibility = View.VISIBLE
+                webView.loadDataWithBaseURL(serverUrl, item.optString("conteudo_texto", ""), "text/html", "UTF-8", null)
+                armWatchdog(durSec * 1000L) { reportEnd(true) }
+            }
+            "imagem" -> {
+                val fullUrl = resolveFullUrl(rawUrl)
+                val localFile = cacheManager.getLocalFileForUrl(fullUrl)
+                if (!localFile.exists()) {
+                    reportEnd(false, "Imagem ainda não disponível no cache local")
+                    return
+                }
+                val bmp = decodeSampledBitmap(localFile, resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels)
+                if (bmp == null) {
+                    reportEnd(false, "Falha ao decodificar imagem")
+                    return
+                }
+                currentBitmap = bmp
+                imageView.setImageBitmap(bmp)
+                imageView.visibility = View.VISIBLE
+                armWatchdog(durSec * 1000L) { reportEnd(true) }
+            }
+            "video" -> {
+                val fullUrl = resolveFullUrl(rawUrl)
+                val localFile = cacheManager.getLocalFileForUrl(fullUrl)
+                val uri = if (localFile.exists()) Uri.fromFile(localFile) else Uri.parse(fullUrl)
+                videoView.visibility = View.VISIBLE
+                videoView.setOnPreparedListener { mp ->
+                    val vol = activeConfig.optInt("volume", 0).coerceIn(0, 100) / 100f
+                    mp.setVolume(vol, vol)
+                    mp.start()
+                }
+                videoView.setOnCompletionListener { reportEnd(true) }
+                videoView.setOnErrorListener { _, what, extra ->
+                    reportEnd(false, "Erro VideoView ($what/$extra)")
+                    true
+                }
+                videoView.setVideoURI(uri)
+                armWatchdog((durSec + 15) * 1000L) { reportEnd(true) }
+            }
+            else -> reportEnd(false, "Tipo não suportado: $tipo")
+        }
+    }
+
+    private fun decodeSampledBitmap(file: File, reqW: Int, reqH: Int): Bitmap? {
+        return try {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, opts)
+            var inSample = 1
+            if (opts.outHeight > reqH || opts.outWidth > reqW) {
+                val halfH = opts.outHeight / 2
+                val halfW = opts.outWidth / 2
+                while ((halfH / inSample) >= reqH && (halfW / inSample) >= reqW) inSample *= 2
+            }
+            BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = inSample })
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun showContingency(subtitle: String) {
+        clearActiveViews()
+        statusPlayer = "erro"
+        textTitle.text = activeConfig.optString("tela_contingencia_texto", "SAmídia Digital Signage")
+        textBody.text = subtitle
+        textContainer.visibility = View.VISIBLE
+        armWatchdog(15_000L) {
+            consecutiveFailures = 0
+            syncPlaylistFromServer(true)
+            if (activePlaylist.length() > 0) playNext() else showContingency(subtitle)
+        }
+    }
+
+    private fun updateClock() {
+        val fmt = SimpleDateFormat("EEEE - dd/MM/yyyy - HH:mm", Locale("pt", "BR"))
+        val txt = fmt.format(Date())
+        tvClock.text = txt.replaceFirstChar { it.uppercase() }
+    }
+
+    private fun fetchWeather() {
+        if (!activeConfig.optBoolean("exibir_clima", true)) {
+            tvWeather.text = ""
+            return
+        }
+        thread {
+            try {
+                val conn = URL("$serverUrl/api/clima/$tvId").openConnection() as HttpURLConnection
+                conn.connectTimeout = 8000
+                conn.readTimeout = 8000
+                if (conn.responseCode == 200) {
+                    val c = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                    val cidade = c.optString("cidade", "")
+                    if (cidade.isNotEmpty()) {
+                        val temp = c.optInt("temperatura")
+                        runOnUiThread { tvWeather.text = "$cidade ${temp}°C" }
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun sendHeartbeat() {
+        thread {
+            try {
+                val conn = URL("$serverUrl/api/ping/$tvId").openConnection() as HttpURLConnection
+                conn.requestMethod = "POST"
+                conn.connectTimeout = 10000
+                conn.readTimeout = 10000
+                conn.setRequestProperty("Content-Type", "application/json")
+                if (deviceToken.isNotEmpty()) conn.setRequestProperty("X-Device-Token", deviceToken)
+                conn.doOutput = true
+
+                val body = JSONObject().apply {
+                    put("status_player", statusPlayer)
+                    put("versao_android", "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
+                    put("versao_player", "3.0.0-android-${BuildConfig.PLAYER_TIER}")
+                    put("navegador", "Native VideoView (${Build.MODEL})")
+                    put("resolucao", "${resources.displayMetrics.widthPixels}x${resources.displayMetrics.heightPixels}")
+                    put("armazenamento_livre", cacheManager.getAvailableBytes())
+                    put("armazenamento_total", cacheManager.getTotalBytes())
+                    put("playlist_ativa", activeVersion)
+                    put("midia_atual", currentMediaName)
+                    put("progresso_sync", syncProgress)
+                    if (!lastError.isNullOrEmpty()) put("ultimo_erro", lastError)
+                    put("uptime_segundos", (System.currentTimeMillis() - startTimeMs) / 1000L)
+                }
+                OutputStreamWriter(conn.outputStream).use { it.write(body.toString()) }
+
+                if (conn.responseCode == 401) {
+                    val err = conn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
+                    if (err.contains("revogado")) runOnUiThread { goBackToSetup() }
+                    return@thread
+                }
+
+                if (conn.responseCode == 200) {
+                    val resp = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                    val cmds = resp.optJSONArray("comandos")
+                    if (cmds != null) {
+                        for (i in 0 until cmds.length()) {
+                            handleRemoteCommand(cmds.getJSONObject(i))
+                        }
+                    }
+                    flushPoPQueue()
+                }
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun flushPoPQueue() {
+        val queue = cacheManager.loadPoPQueue()
+        if (queue.length() == 0) return
+        val batch = JSONArray()
+        val count = minOf(queue.length(), 40)
+        for (i in 0 until count) batch.put(queue.get(i))
+
+        try {
+            val conn = URL("$serverUrl/api/relatorio").openConnection() as HttpURLConnection
+            conn.requestMethod = "POST"
+            conn.connectTimeout = 10000
+            conn.readTimeout = 10000
+            conn.setRequestProperty("Content-Type", "application/json")
+            if (deviceToken.isNotEmpty()) conn.setRequestProperty("X-Device-Token", deviceToken)
+            conn.doOutput = true
+            OutputStreamWriter(conn.outputStream).use {
+                it.write(JSONObject().put("tv_id", tvId).put("eventos", batch).toString())
+            }
+            if (conn.responseCode in 200..299) {
+                cacheManager.removePoPPrefix(count)
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun ackCommand(cmdId: String, status: String, result: JSONObject? = null) {
+        thread {
+            try {
+                val conn = URL("$serverUrl/api/tv/$tvId/comando/$cmdId/ack").openConnection() as HttpURLConnection
+                conn.requestMethod = "POST"
+                conn.setRequestProperty("Content-Type", "application/json")
+                if (deviceToken.isNotEmpty()) conn.setRequestProperty("X-Device-Token", deviceToken)
+                conn.doOutput = true
+                val body = JSONObject().put("status", status)
+                if (result != null) body.put("resultado", result)
+                OutputStreamWriter(conn.outputStream).use { it.write(body.toString()) }
+                conn.responseCode
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun handleRemoteCommand(cmd: JSONObject) {
+        val id = cmd.optString("id")
+        val tipo = cmd.optString("tipo")
+        val payload = cmd.optJSONObject("payload")
+
+        when (tipo) {
+            "atualizar_playlist", "sincronizar" -> {
+                lastEtag = null
+                syncPlaylistFromServer(true)
+                ackCommand(id, "executado")
+            }
+            "reiniciar_reproducao" -> {
+                runOnUiThread { currentIndex = 0; playNext() }
+                ackCommand(id, "executado")
+            }
+            "recarregar_player" -> {
+                ackCommand(id, "executado")
+                runOnUiThread { recreate() }
+            }
+            "limpar_cache" -> {
+                cacheManager.clearAllMedia()
+                lastEtag = null
+                syncPlaylistFromServer(true)
+                ackCommand(id, "executado")
+            }
+            "alterar_orientacao" -> {
+                if (payload != null) {
+                    activeConfig.put("orientacao", payload.optString("orientacao", "horizontal"))
+                    runOnUiThread { applyConfig() }
+                }
+                ackCommand(id, "executado")
+            }
+            "alterar_volume" -> {
+                val vol = payload?.optInt("volume", 0) ?: 0
+                activeConfig.put("volume", vol)
+                val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, (max * vol) / 100, 0)
+                ackCommand(id, "executado")
+            }
+            "diagnostico" -> {
+                val info = JSONObject().apply {
+                    put("tier", BuildConfig.PLAYER_TIER)
+                    put("android", Build.VERSION.RELEASE)
+                    put("api", Build.VERSION.SDK_INT)
+                    put("modelo", Build.MODEL)
+                    put("free_bytes", cacheManager.getAvailableBytes())
+                }
+                ackCommand(id, "executado", info)
+            }
+            else -> ackCommand(id, "nao_suportado", JSONObject().put("motivo", "Comando não suportado nesta variante Android"))
+        }
+    }
+
+    private fun showQuickMenu() {
+        AlertDialog.Builder(this)
+            .setTitle("SAmídia Player (${BuildConfig.PLAYER_TIER})")
+            .setItems(arrayOf("Forçar Sincronização", "Limpar Cache Local", "Desvincular Dispositivo")) { _, which ->
+                when (which) {
+                    0 -> { lastEtag = null; syncPlaylistFromServer(true) }
+                    1 -> { cacheManager.clearAllMedia(); lastEtag = null; syncPlaylistFromServer(true) }
+                    2 -> goBackToSetup()
+                }
+            }
+            .setNegativeButton("Fechar", null)
+            .show()
     }
 
     private fun hideSystemUI() {
+        @Suppress("DEPRECATION")
         window.decorView.systemUiVisibility = (View.SYSTEM_UI_FLAG_FULLSCREEN
-                or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN)
+            or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+            or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+            or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+            or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+            or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) {
-            hideSystemUI()
-        }
+        if (hasFocus) hideSystemUI()
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-        if (keyCode == KeyEvent.KEYCODE_BACK) {
-            return true // Block back button
+        if (keyCode == KeyEvent.KEYCODE_BACK) return true
+        if (keyCode == KeyEvent.KEYCODE_MENU) {
+            showQuickMenu()
+            return true
+        }
+        if (keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER) {
+            val now = System.currentTimeMillis()
+            dpadOkCount = if (now - lastDpadTime > 3000) 1 else dpadOkCount + 1
+            lastDpadTime = now
+            if (dpadOkCount >= 5) {
+                dpadOkCount = 0
+                showQuickMenu()
+            }
+            return true
         }
         return super.onKeyDown(keyCode, event)
     }
 
     private fun goBackToSetup() {
-        val prefs = getSharedPreferences("SAmidiaPrefs", Context.MODE_PRIVATE)
-        prefs.edit().clear().apply()
+        getSharedPreferences("SAmidiaPrefs", Context.MODE_PRIVATE).edit().clear().apply()
         startActivity(Intent(this, SetupActivity::class.java))
         finish()
     }
 
     override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
+        clearActiveViews()
         super.onDestroy()
-        wakeLock?.let {
-            if (it.isHeld) {
-                it.release()
-            }
-        }
     }
 }

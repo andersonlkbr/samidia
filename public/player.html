@@ -2,24 +2,110 @@
 <html lang="pt-BR">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, height=device-height, initial-scale=1.0, user-scalable=no">
+  <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+  <meta name="viewport" content="width=device-width, height=device-height, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>SAmídia Player</title>
-  <link rel="stylesheet" href="player.css" />
+  <link rel="stylesheet" href="/player.css?v=3.0.0" />
 </head>
 <body>
+  <div id="viewport">
+    <img id="brand-logo" alt="Logo" />
+    <div id="stage">
+      <div id="conteudo"></div>
+    </div>
+    <div id="ticker-bar"><span id="ticker-text"></span></div>
+    <footer id="rodape">
+      <span id="rodape-esq"></span>
+      <span id="rodape-dir"></span>
+    </footer>
+  </div>
+  <div id="secret-hotspot" title=""></div>
 
-  <div id="conteudo" class="fade"></div>
+  <!-- Bootstrap ES5 puro: detecta recursos reais (não apenas User-Agent) e carrega player-modern.js ou player-legacy.js -->
+  <script type="text/javascript">
+    (function () {
+      function getQueryParam(name) {
+        var q = window.location.search || '';
+        if (q.charAt(0) === '?') q = q.substring(1);
+        var parts = q.split('&');
+        for (var i = 0; i < parts.length; i++) {
+          var kv = parts[i].split('=');
+          if (decodeURIComponent(kv[0] || '') === name) {
+            return decodeURIComponent((kv[1] || '').replace(/\+/g, ' '));
+          }
+        }
+        return null;
+      }
 
-  <footer id="rodape">
-    <span id="dataHora" style="font-weight: bold;"></span>
-    <span id="clima" style="font-weight: bold;"></span>
-  </footer>
+      function detectCapabilities() {
+        var caps = {
+          es6: false,
+          fetchApi: typeof window.fetch === 'function',
+          promise: typeof window.Promise === 'function',
+          cacheStorage: typeof window.caches !== 'undefined' && typeof window.caches.open === 'function',
+          indexedDb: typeof window.indexedDB !== 'undefined',
+          objectUrl: typeof window.URL !== 'undefined' && typeof window.URL.createObjectURL === 'function',
+          localStorage: false,
+          serviceWorker: typeof navigator !== 'undefined' && 'serviceWorker' in navigator,
+          webSocket: typeof window.WebSocket === 'function',
+          fullscreen: !!(document.documentElement && (
+            document.documentElement.requestFullscreen ||
+            document.documentElement.webkitRequestFullscreen
+          ))
+        };
 
-  <script src="player.js"></script>
-  <script>
-  if ("serviceWorker" in navigator) {
-    navigator.serviceWorker.register("/sw.js");
-  }
-</script>
+        try {
+          window.localStorage.setItem('__sm_test', '1');
+          window.localStorage.removeItem('__sm_test');
+          caps.localStorage = true;
+        } catch (e) {}
+
+        try {
+          var fn = new Function('const a = (x) => x ?? 1; return a(null) === 1 && typeof async function(){} === "function";');
+          caps.es6 = !!fn();
+        } catch (e) {
+          caps.es6 = false;
+        }
+
+        // Detecção real de memória baixa (quando exposta pelo navegador)
+        caps.deviceMemory = (navigator && navigator.deviceMemory) ? navigator.deviceMemory : null;
+        caps.lowMemory = caps.deviceMemory !== null && caps.deviceMemory <= 1;
+
+        return caps;
+      }
+
+      var caps = detectCapabilities();
+      window.__SAMIDIA_CAPS = caps;
+
+      var forcedMode = getQueryParam('mode');
+      var useModern = false;
+
+      if (forcedMode === 'legacy') {
+        useModern = false;
+      } else if (forcedMode === 'modern') {
+        useModern = true;
+      } else {
+        // Só usa player moderno se o ambiente realmente suportar ES6+, Fetch, Promises e não for 1GB RAM restrito sem Cache/IDB
+        useModern = !!(caps.es6 && caps.fetchApi && caps.promise && (caps.cacheStorage || caps.indexedDb) && !caps.lowMemory);
+      }
+
+      window.__SAMIDIA_MODE = useModern ? 'modern' : 'legacy';
+      if (document.body) {
+        document.body.className = (document.body.className ? document.body.className + ' ' : '') + (useModern ? 'mode-modern' : 'mode-legacy');
+      }
+
+      var script = document.createElement('script');
+      script.type = 'text/javascript';
+      script.src = useModern ? '/player-modern.js?v=3.0.0' : '/player-legacy.js?v=3.0.0';
+      document.body.appendChild(script);
+
+      // Service Worker apenas como melhoria progressiva no modo moderno (nunca obrigatório)
+      if (useModern && caps.serviceWorker && window.location.protocol === 'https:') {
+        try {
+          navigator.serviceWorker.register('/sw.js').catch(function () {});
+        } catch (e) {}
+      }
+    })();
+  </script>
 </body>
 </html>

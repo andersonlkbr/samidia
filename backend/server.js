@@ -4,88 +4,138 @@ const express = require('express');
 const cors = require('cors');
 const path = require('path');
 
+const db = require('./database');
 const { autenticar, apenasRole } = require('./middleware/auth');
+const { securityHeaders, gzipCompression, createRateLimiter } = require('./middleware/security');
 
 const app = express();
+app.set('trust proxy', 1);
 
 /* ==========================
-   MIDDLEWARES
+   MIDDLEWARES GLOBAIS
 ========================== */
+app.use(securityHeaders);
 app.use(cors());
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
+app.use(gzipCompression);
+app.use(express.json({ limit: '5mb' }));
+app.use(express.urlencoded({ extended: true, limit: '5mb' }));
+
+// Rate limiter geral para APIs (proteção contra abuso sem travar dezenas/centenas de TVs)
+const apiLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  max: 600,
+  message: 'Muitas requisições à API. Tente novamente em instantes.',
+});
+app.use('/api', apiLimiter);
 
 /* ==========================
-   ARQUIVOS ESTÁTICOS
+   ARQUIVOS ESTÁTICOS (com HTTP Range para vídeos e cache inteligente)
 ========================== */
-app.use(express.static(path.join(__dirname, '../public')));
+app.use(
+  '/uploads',
+  express.static(path.join(__dirname, '../public/uploads'), {
+    acceptRanges: true,
+    etag: true,
+    lastModified: true,
+    maxAge: '7d',
+  })
+);
+
+app.use(
+  express.static(path.join(__dirname, '../public'), {
+    acceptRanges: true,
+    etag: true,
+    lastModified: true,
+  })
+);
 
 /* ==========================
-   ROTAS PÚBLICAS (sem autenticação)
-   Player, pareamento e login não precisam de token
+   HEALTH CHECK & DIAGNÓSTICO DE REDE
 ========================== */
+app.get('/api/health', (req, res) => {
+  res.json({
+    status: 'ok',
+    service: 'SAmidia Digital Signage',
+    version: '3.0.0',
+    uptime: Math.round(process.uptime()),
+    timestamp: Date.now(),
+  });
+});
 
-// Autenticação
+// Payload de teste de velocidade para a Central de Diagnóstico (64 KB)
+const SPEEDTEST_BUFFER = Buffer.alloc(64 * 1024, 'S');
+app.get('/api/diagnostico/speedtest', (req, res) => {
+  res.setHeader('Content-Type', 'application/octet-stream');
+  res.setHeader('Cache-Control', 'no-store');
+  res.send(SPEEDTEST_BUFFER);
+});
+
+/* ==========================
+   ROTAS DA API
+========================== */
+// Autenticação (login público; /eu e /senha autenticados dentro do router)
 app.use('/api/auth', require('./routes/auth'));
 
-// Player (consumido pelas TVs/media boxes)
+// Pareamento inteligente (init/status públicos; claim autenticado dentro do router)
+app.use('/api/pairing', require('./routes/pairing'));
+
+// Player (dispositivo autenticado por token individual / modo legado dentro dos routers)
 app.use('/api/playlist', require('./routes/playlist'));
 app.use('/api/ping', require('./routes/ping'));
 app.use('/api/noticias', require('./routes/noticias'));
 app.use('/api/clima', require('./routes/clima'));
 
-// Pareamento de TV (usado pelo app Android)
-// A rota POST /api/tv/parear é pública, mas as demais são protegidas
-// Precisamos registrar a rota de pareamento antes do middleware
+// Relatórios Proof-of-Play (POST autenticado pelo dispositivo; GET autenticado pelo painel)
+app.use('/api/relatorio', require('./routes/relatorio'));
 
-/* ==========================
-   ROTAS PROTEGIDAS (requerem autenticação JWT)
-========================== */
-
-// Aplicar autenticação nas rotas /eu e /senha do auth
-const authRouter = require('./routes/auth');
-app.get('/api/auth/eu', autenticar, (req, res, next) => next());
-app.put('/api/auth/senha', autenticar, (req, res, next) => next());
-
-// Gestão de TVs
+// Gestão de TVs, Grupos e Comandos Remotos (autenticação por rota dentro do router)
 app.use('/api/tv', require('./routes/tv'));
 
-// Gestão de campanhas
+// Gestão de Campanhas / Playlists
 app.use('/api/campanha', autenticar, require('./routes/campanha'));
 
-// Gestão de empresas (apenas admin e super_admin)
-app.use('/api/empresa', autenticar, require('./routes/empresa'));
+// Gestão de Empresas
+app.use('/api/empresa', autenticar, apenasRole('super_admin', 'admin'), require('./routes/empresa'));
 
-// Gestão de mídias
+// Gestão de Mídias & Biblioteca
 app.use('/api/midia', autenticar, require('./routes/midia'));
 
-// Gestão de usuários (apenas admin e super_admin)
+// Gestão de Usuários
 app.use('/api/usuario', autenticar, apenasRole('super_admin', 'admin'), require('./routes/usuario'));
 
-// Métricas e relatórios
-app.use('/api/relatorio', autenticar, require('./routes/relatorio'));
+// Dashboard
 app.use('/api/dashboard', autenticar, require('./routes/dashboard'));
 
-/* ==========================
-   ROTAS PADRÃO
-========================== */
+// Configurações gerais, Auditoria e Backup
+app.use('/api/configuracoes', autenticar, require('./routes/configuracoes'));
 
-// Servir o admin React (build em public/admin)
+/* ==========================
+   PAINEL ADMIN REACT (SPA)
+========================== */
 app.use('/admin', express.static(path.join(__dirname, '../public/admin')));
 
-// SPA catch-all: qualquer rota /admin/* retorna o index.html do React
+// Evitar retornar HTML com MIME incorreto quando um asset JS/CSS não existe
+app.get('/admin/assets/{*path}', (req, res) => {
+  res.status(404).json({ erro: 'Asset não encontrado' });
+});
+
 app.get('/admin/{*path}', (req, res) => {
   res.sendFile(path.join(__dirname, '../public/admin/index.html'));
 });
 
-// Página inicial redireciona para o admin
 app.get('/', (req, res) => {
   res.redirect('/admin');
 });
 
-// Fallback para erros de rota
+// Fallback 404 para APIs
 app.use((req, res) => {
   res.status(404).json({ erro: 'Rota não encontrada' });
+});
+
+// Handler global de erros
+app.use((err, req, res, next) => {
+  console.error('Erro não tratado:', err);
+  res.status(err.status || 500).json({ erro: 'Erro interno no servidor' });
 });
 
 /* ==========================
@@ -93,6 +143,17 @@ app.use((req, res) => {
 ========================== */
 const PORT = process.env.PORT || 3000;
 
-app.listen(PORT, '0.0.0.0', () => {
-  console.log(`🚀 SAmídia rodando na porta ${PORT}`);
-});
+if (require.main === module) {
+  db.ready
+    .then(() => {
+      app.listen(PORT, '0.0.0.0', () => {
+        console.log(`🚀 SAmídia v3.0.0 rodando na porta ${PORT}`);
+      });
+    })
+    .catch((err) => {
+      console.error('❌ Falha ao inicializar banco:', err);
+      process.exit(1);
+    });
+}
+
+module.exports = app;

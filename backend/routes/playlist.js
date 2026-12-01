@@ -1,136 +1,274 @@
-const express = require("express");
+const express = require('express');
+const crypto = require('crypto');
 const router = express.Router();
-const db = require("../database");
+const db = require('../database');
+const { autenticarDispositivo } = require('../middleware/auth');
 
 /* =========================
-   PLAYLIST PARA O PLAYER
-   Busca mídias ativas via campanhas vinculadas à TV
-   + mídias legadas vinculadas diretamente por tv_id
-   Retorna também configurações de frequência da TV
+   AVALIADOR DE AGENDAMENTO COM FUSO HORÁRIO DA TELA
 ========================= */
-router.get("/:tv", async (req, res) => {
+function getZonedNow(timezone = 'America/Sao_Paulo') {
+  const now = new Date();
+  let tz = timezone || 'America/Sao_Paulo';
+  try {
+    new Intl.DateTimeFormat('en-CA', { timeZone: tz }).format(now);
+  } catch {
+    tz = 'America/Sao_Paulo';
+  }
+
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: tz,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    weekday: 'short',
+    hour12: false,
+  }).formatToParts(now);
+
+  const map = {};
+  for (const p of parts) map[p.type] = p.value;
+
+  const weekdayMap = { Sun: '0', Mon: '1', Tue: '2', Wed: '3', Thu: '4', Fri: '5', Sat: '6' };
+  const hour = map.hour === '24' ? '00' : map.hour;
+
+  return {
+    hoje: `${map.year}-${map.month}-${map.day}`, // YYYY-MM-DD
+    horaAtual: `${hour}:${map.minute}`, // HH:MM
+    diaSemana: weekdayMap[map.weekday] ?? String(now.getDay()),
+    timezone: tz,
+  };
+}
+
+function isWithinSchedule(item, zoned) {
+  if (item.data_inicio && item.data_inicio > zoned.hoje) return false;
+  if (item.data_fim && item.data_fim < zoned.hoje) return false;
+
+  if (item.hora_inicio && item.hora_fim) {
+    if (item.hora_inicio <= item.hora_fim) {
+      if (zoned.horaAtual < item.hora_inicio || zoned.horaAtual > item.hora_fim) return false;
+    } else {
+      // Janela noturna (ex: 22:00 às 06:00)
+      if (zoned.horaAtual < item.hora_inicio && zoned.horaAtual > item.hora_fim) return false;
+    }
+  } else if (item.hora_inicio && zoned.horaAtual < item.hora_inicio) {
+    return false;
+  } else if (item.hora_fim && zoned.horaAtual > item.hora_fim) {
+    return false;
+  }
+
+  if (item.dias_semana) {
+    const allowed = String(item.dias_semana)
+      .split(',')
+      .map((d) => d.trim())
+      .filter(Boolean);
+    if (allowed.length > 0 && !allowed.includes(zoned.diaSemana)) return false;
+  }
+
+  return true;
+}
+
+function selectBestUrl(midia, perfilPreferido) {
+  if (!midia.variantes_json) return midia.url;
+  try {
+    const variantes = JSON.parse(midia.variantes_json);
+    const ordemFallback = {
+      economico: ['economico', 'legado', 'padrao', 'original'],
+      legado: ['legado', 'economico', 'padrao', 'original'],
+      padrao: ['padrao', 'legado', 'original'],
+      alta: ['original', 'padrao', 'legado'],
+    };
+    const lista = ordemFallback[perfilPreferido] || ordemFallback.padrao;
+    for (const p of lista) {
+      if (variantes[p]) return variantes[p];
+    }
+  } catch (_) {
+    // ignora
+  }
+  return midia.url;
+}
+
+/* =========================
+   GET /api/playlist/:tv
+   Manifesto versionado com ETag/304, prioridades, emergência,
+   contingência, fuso horário e perfil de vídeo
+========================= */
+router.get('/:tv', autenticarDispositivo, async (req, res) => {
   const { tv } = req.params;
 
   try {
-    // 1️⃣ Buscar mídias via campanhas vinculadas à TV
-    const midiasCampanha = await new Promise((resolve, reject) => {
-      db.all(
-        `SELECT DISTINCT m.id, m.tipo, m.url, m.duracao,
-                m.data_inicio, m.data_fim, m.hora_inicio, m.hora_fim, m.dias_semana
-         FROM midias m
-         INNER JOIN campanha_tvs ct ON m.campanha_id = ct.campanha_id
-         INNER JOIN campanhas c ON c.id = m.campanha_id
-         WHERE ct.tv_id = ?
-           AND m.ativo = 1
-           AND c.ativo = 1
-         ORDER BY m.ordem ASC`,
-        [tv],
-        (err, rows) => {
-          if (err) reject(err);
-          else resolve(rows || []);
-        }
-      );
-    });
+    const tvRow = await db.getAsync(
+      `SELECT id, nome, cidade, estado, orientacao, resolucao, modo_exibicao, rotacao,
+              timezone, heartbeat_interval, sync_interval, perfil_video,
+              noticias_frequencia, clima_frequencia, noticias_duracao, clima_duracao,
+              exibir_noticias, exibir_clima, exibir_relogio, ticker_texto,
+              tela_contingencia_texto, tema_cor, tema_texto, logo, volume
+       FROM tvs WHERE id = ?`,
+      [tv]
+    );
 
-    // 2️⃣ Buscar mídias legadas (vinculadas diretamente por tv_id)
-    const midiasLegado = await new Promise((resolve, reject) => {
-      db.all(
-        `SELECT id, tipo, url, duracao,
-                data_inicio, data_fim, hora_inicio, hora_fim, dias_semana
-         FROM midias
-         WHERE tv_id = ?
-           AND ativo = 1
-           AND (campanha_id IS NULL OR campanha_id = '')
+    const zoned = getZonedNow(tvRow?.timezone);
+    const perfil = req.query.perfil || tvRow?.perfil_video || 'padrao';
+
+    // 1. Buscar campanhas ativas vinculadas à TV
+    const campanhas = await db.allAsync(
+      `SELECT c.*
+       FROM campanhas c
+       INNER JOIN campanha_tvs ct ON c.id = ct.campanha_id
+       WHERE ct.tv_id = ? AND c.ativo = 1
+       ORDER BY c.emergencial DESC, c.prioridade DESC, c.criado_em DESC`,
+      [tv]
+    );
+
+    const campanhasAgendadas = campanhas.filter((c) => isWithinSchedule(c, zoned));
+    const emergenciais = campanhasAgendadas.filter((c) => c.emergencial === 1);
+    const normais = campanhasAgendadas.filter((c) => c.emergencial !== 1 && c.contingencia !== 1);
+    const contingencias = campanhasAgendadas.filter((c) => c.contingencia === 1);
+
+    async function fetchMidiasForCampanhas(listaCampanhas) {
+      if (!listaCampanhas.length) return [];
+      const result = [];
+      for (const camp of listaCampanhas) {
+        const rows = await db.allAsync(
+          `SELECT * FROM midias WHERE campanha_id = ? AND ativo = 1 ORDER BY ordem ASC`,
+          [camp.id]
+        );
+        const filtradas = rows.filter((m) => isWithinSchedule(m, zoned));
+        for (const m of filtradas) {
+          result.push({ ...m, _campanha: camp });
+        }
+      }
+      return result;
+    }
+
+    let modoAtivo = 'normal';
+    let midiasSelecionadas = [];
+
+    // Prioridade 1: Campanhas emergenciais
+    if (emergenciais.length > 0) {
+      midiasSelecionadas = await fetchMidiasForCampanhas(emergenciais);
+      if (midiasSelecionadas.length > 0) modoAtivo = 'emergencial';
+    }
+
+    // Prioridade 2: Campanhas normais + mídias legadas diretas na TV
+    if (midiasSelecionadas.length === 0) {
+      const midiasNormais = await fetchMidiasForCampanhas(normais);
+      const midiasLegado = await db.allAsync(
+        `SELECT * FROM midias
+         WHERE tv_id = ? AND ativo = 1 AND (campanha_id IS NULL OR campanha_id = '')
          ORDER BY ordem ASC`,
-        [tv],
-        (err, rows) => {
-          if (err) reject(err);
-          else resolve(rows || []);
-        }
+        [tv]
       );
-    });
+      const legadoFiltrado = midiasLegado.filter((m) => isWithinSchedule(m, zoned));
+      midiasSelecionadas = [...midiasNormais, ...legadoFiltrado];
+    }
 
-    // 3️⃣ Combinar e eliminar duplicatas por ID
-    const todasMidias = [...midiasCampanha, ...midiasLegado];
-    const idsVistos = new Set();
-    const midiasUnicas = todasMidias.filter(m => {
-      if (idsVistos.has(m.id)) return false;
-      idsVistos.add(m.id);
-      return true;
-    });
+    // Prioridade 3: Campanha de contingência
+    if (midiasSelecionadas.length === 0 && contingencias.length > 0) {
+      midiasSelecionadas = await fetchMidiasForCampanhas(contingencias);
+      if (midiasSelecionadas.length > 0) modoAtivo = 'contingencia';
+    }
 
-    // 4️⃣ Filtrar por agendamento (data, hora, dia da semana)
-    const agora = new Date();
-    const hoje = agora.toISOString().split('T')[0]; // YYYY-MM-DD
-    const horaAtual = agora.toTimeString().slice(0, 5); // HH:MM
-    const diaSemana = agora.getDay().toString(); // 0=Dom, 1=Seg, ..., 6=Sáb
+    // Deduplicar preservando ordem
+    const seen = new Set();
+    const playlist = [];
+    const shuffle = normais.some((c) => c.modo_reproducao === 'aleatorio') && modoAtivo === 'normal';
 
-    const midiasFiltradas = midiasUnicas.filter(m => {
-      // Filtro de data
-      if (m.data_inicio && m.data_inicio > hoje) return false;
-      if (m.data_fim && m.data_fim < hoje) return false;
+    for (const m of midiasSelecionadas) {
+      if (seen.has(m.id)) continue;
+      seen.add(m.id);
 
-      // Filtro de hora
-      if (m.hora_inicio && m.hora_fim) {
-        if (horaAtual < m.hora_inicio || horaAtual > m.hora_fim) return false;
-      }
+      const tipo = m.tipo || 'imagem';
+      if ((tipo === 'imagem' || tipo === 'video') && !m.url) continue;
 
-      // Filtro de dia da semana
-      if (m.dias_semana) {
-        const diasPermitidos = m.dias_semana.split(',').map(d => d.trim());
-        if (!diasPermitidos.includes(diaSemana)) return false;
-      }
-
-      return true;
-    });
-
-    // 5️⃣ Formatar para o player
-    const playlist = midiasFiltradas
-      .filter(a => a.url && (a.tipo === "imagem" || a.tipo === "video"))
-      .map(a => ({
-        id: a.id,
-        tipo: a.tipo,
-        url: a.url,
-        duracao: a.duracao || (a.tipo === "video" ? 20 : 8)
-      }));
-
-    if (!playlist.length) {
       playlist.push({
-        id: "fallback",
-        tipo: "imagem",
-        url: "/img/fallback.jpg",
-        duracao: 10
+        id: m.id,
+        campanha_id: m.campanha_id || null,
+        campanha_nome: m._campanha?.nome || null,
+        nome: m.nome || (m.url ? m.url.split('/').pop() : 'Slide'),
+        tipo,
+        url: tipo === 'video' ? selectBestUrl(m, perfil) : m.url || null,
+        url_original: m.url || null,
+        conteudo_texto: m.conteudo_texto || null,
+        duracao: m.duracao || (tipo === 'video' ? 20 : 10),
+        sha256: m.sha256 || null,
+        tamanho_bytes: m.tamanho_bytes || 0,
+        thumbnail_url: m.thumbnail_url || null,
       });
     }
 
-    // 6️⃣ Buscar configurações da TV
-    const config = await new Promise((resolve, reject) => {
-      db.get(
-        `SELECT noticias_frequencia, clima_frequencia, noticias_duracao, clima_duracao
-         FROM tvs WHERE id = ?`,
-        [tv],
-        (err, row) => {
-          if (err) reject(err);
-          else resolve(row || {
-            noticias_frequencia: 2,
-            clima_frequencia: 4,
-            noticias_duracao: 10,
-            clima_duracao: 9
-          });
-        }
-      );
-    });
+    if (playlist.length === 0) {
+      modoAtivo = 'fallback';
+      playlist.push({
+        id: 'fallback',
+        campanha_id: null,
+        nome: 'SAmídia Contingência',
+        tipo: 'imagem',
+        url: '/img/fallback.jpg',
+        duracao: 15,
+        sha256: null,
+        tamanho_bytes: 0,
+      });
+    }
 
-    // 7️⃣ Resposta com playlist + config
+    const config = {
+      nome_tela: tvRow?.nome || 'SAmídia',
+      cidade: tvRow?.cidade || 'Porteiras',
+      estado: tvRow?.estado || 'CE',
+      orientacao: tvRow?.orientacao || 'horizontal',
+      resolucao: tvRow?.resolucao || '1920x1080',
+      modo_exibicao: tvRow?.modo_exibicao || 'cover',
+      rotacao: Number(tvRow?.rotacao) || 0,
+      timezone: zoned.timezone,
+      heartbeat_interval: Number(tvRow?.heartbeat_interval) || 30,
+      sync_interval: Number(tvRow?.sync_interval) || 120,
+      perfil_video: perfil,
+      noticias_frequencia: tvRow?.noticias_frequencia ?? 2,
+      clima_frequencia: tvRow?.clima_frequencia ?? 4,
+      noticias_duracao: tvRow?.noticias_duracao ?? 10,
+      clima_duracao: tvRow?.clima_duracao ?? 9,
+      exibir_noticias: tvRow ? tvRow.exibir_noticias !== 0 : true,
+      exibir_clima: tvRow ? tvRow.exibir_clima !== 0 : true,
+      exibir_relogio: tvRow ? tvRow.exibir_relogio !== 0 : true,
+      ticker_texto: tvRow?.ticker_texto || '',
+      tela_contingencia_texto: tvRow?.tela_contingencia_texto || '',
+      tema_cor: tvRow?.tema_cor || '#2563eb',
+      tema_texto: tvRow?.tema_texto || '',
+      logo: tvRow?.logo || '',
+      volume: Number(tvRow?.volume) || 0,
+      aleatorio: shuffle,
+      modo_ativo: modoAtivo,
+    };
+
+    // Versão determinística do manifesto para sincronização incremental + ETag
+    const hashBase = JSON.stringify({ playlist, config });
+    const version = crypto.createHash('sha256').update(hashBase).digest('hex').slice(0, 16);
+    const etag = `"${version}"`;
+
+    res.setHeader('ETag', etag);
+    res.setHeader('Cache-Control', 'no-cache');
+
+    if (req.headers['if-none-match'] === etag) {
+      return res.status(304).end();
+    }
+
+    // Atualizar playlist_versao na TV de forma assíncrona
+    db.run('UPDATE tvs SET playlist_versao = ? WHERE id = ?', [version, tv], () => {});
+
     res.json({
+      version,
+      generated_at: Date.now(),
+      modo: modoAtivo,
       playlist,
-      config
+      config,
     });
-
   } catch (err) {
-    console.error("Erro playlist:", err);
-    res.json({ playlist: [], config: {} });
+    console.error('Erro playlist:', err);
+    res.status(500).json({ erro: 'Erro ao montar playlist', playlist: [], config: {} });
   }
 });
 
 module.exports = router;
+module.exports.getZonedNow = getZonedNow;
+module.exports.isWithinSchedule = isWithinSchedule;

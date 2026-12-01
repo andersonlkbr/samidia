@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SAmídia — Central de Diagnóstico do Player</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { background: #020617; color: #f8fafc; font-family: Roboto, Arial, sans-serif; padding: 24px; line-height: 1.45; }
+    .container { max-width: 960px; margin: 0 auto; }
+    h1 { font-size: 26px; margin-bottom: 6px; color: #60a5fa; }
+    .sub { color: #94a3b8; font-size: 14px; margin-bottom: 20px; }
+    .badge { display: inline-block; padding: 8px 16px; border-radius: 8px; font-weight: 700; font-size: 16px; margin-bottom: 20px; }
+    .b-full { background: #064e3b; color: #6ee7b7; border: 1px solid #10b981; }
+    .b-part { background: #451a03; color: #fcd34d; border: 1px solid #f59e0b; }
+    .b-leg { background: #1e3a8a; color: #93c5fd; border: 1px solid #3b82f6; }
+    .b-bad { background: #450a0a; color: #fca5a5; border: 1px solid #ef4444; }
+    table { width: 100%; border-collapse: collapse; background: #0f172a; border: 1px solid #1e293b; border-radius: 10px; overflow: hidden; margin-bottom: 20px; }
+    th, td { text-align: left; padding: 12px 14px; border-bottom: 1px solid #1e293b; font-size: 14px; }
+    th { background: #1e293b; color: #94a3b8; font-weight: 700; }
+    .ok { color: #4ade80; font-weight: 700; }
+    .warn { color: #fbbf24; font-weight: 700; }
+    .fail { color: #f87171; font-weight: 700; }
+    .actions { margin-top: 16px; }
+    button { background: #2563eb; color: #fff; border: 0; padding: 10px 18px; border-radius: 8px; font-size: 14px; font-weight: 700; cursor: pointer; margin-right: 10px; margin-bottom: 10px; }
+    button.sec { background: #334155; }
+    button.danger { background: #dc2626; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>SAmídia — Central de Diagnóstico do Player</h1>
+    <p class="sub">Detecção real de recursos de hardware, codecs, armazenamento offline e conectividade (compatível com WebViews legadas ES5).</p>
+    <div id="classificacao" class="badge b-leg">Executando testes...</div>
+
+    <table>
+      <thead>
+        <tr><th style="width:36%;">Verificação</th><th style="width:24%;">Resultado</th><th>Detalhes</th></tr>
+      </thead>
+      <tbody id="rows"></tbody>
+    </table>
+
+    <div class="actions">
+      <button type="button" id="btn-rerun">Reexecutar Diagnóstico</button>
+      <button type="button" class="sec" id="btn-back-player">Voltar ao Player</button>
+      <button type="button" class="sec" id="btn-legacy">Testar Modo Legado</button>
+      <button type="button" class="sec" id="btn-modern">Testar Modo Moderno</button>
+      <button type="button" class="danger" id="btn-reset">Desvincular Dispositivo</button>
+    </div>
+  </div>
+
+  <!-- 100% ES5 para rodar até em Android 4.4 / Chromium 30 -->
+  <script type="text/javascript">
+    (function () {
+      var rowsEl = document.getElementById('rows');
+      var classEl = document.getElementById('classificacao');
+
+      function addRow(label, statusClass, statusText, detail) {
+        var tr = document.createElement('tr');
+        tr.innerHTML =
+          '<td><b>' + label + '</b></td>' +
+          '<td class="' + statusClass + '">' + statusText + '</td>' +
+          '<td>' + detail + '</td>';
+        rowsEl.appendChild(tr);
+      }
+
+      function detectOS() {
+        var ua = navigator.userAgent || '';
+        var m = ua.match(/Android\s([0-9.]+)/i);
+        if (m) return 'Android ' + m[1];
+        if (/Windows/i.test(ua)) return 'Windows';
+        if (/Linux/i.test(ua)) return 'Linux';
+        if (/Mac OS/i.test(ua)) return 'macOS / iOS';
+        return 'Desconhecido';
+      }
+
+      function runDiagnostics() {
+        rowsEl.innerHTML = '';
+        var results = {};
+
+        // 1. SO & Navegador
+        var os = detectOS();
+        addRow('Sistema Operacional', 'ok', os, (navigator.userAgent || '').slice(0, 130));
+        addRow('Resolução de Tela', 'ok', screen.width + 'x' + screen.height, 'Viewport: ' + window.innerWidth + 'x' + window.innerHeight);
+
+        // 2. Recursos JS
+        var es6 = false;
+        try {
+          var fn = new Function('const f = (x) => x ?? 1; return f(null) === 1;');
+          es6 = !!fn();
+        } catch (e) {}
+        results.es6 = es6;
+        var hasFetch = typeof window.fetch === 'function';
+        var hasPromise = typeof window.Promise === 'function';
+        addRow('JavaScript Moderno (ES6+ / Fetch / Promise)',
+          (es6 && hasFetch && hasPromise) ? 'ok' : 'warn',
+          (es6 && hasFetch && hasPromise) ? 'Suportado' : 'Modo ES5 Legado',
+          'ES6=' + es6 + ' | Fetch=' + hasFetch + ' | Promise=' + hasPromise);
+
+        // 3. Codecs de Vídeo & Áudio
+        var vid = document.createElement('video');
+        var h264Base = vid && vid.canPlayType ? vid.canPlayType('video/mp4; codecs="avc1.42E01E"') : '';
+        var h264Main = vid && vid.canPlayType ? vid.canPlayType('video/mp4; codecs="avc1.4D401E"') : '';
+        var aac = vid && vid.canPlayType ? vid.canPlayType('audio/mp4; codecs="mp4a.40.2"') : '';
+        var webm = vid && vid.canPlayType ? vid.canPlayType('video/webm; codecs="vp8, vorbis"') : '';
+        results.h264 = !!(h264Base || h264Main);
+        results.aac = !!aac;
+
+        addRow('Codec Vídeo H.264 / AVC',
+          results.h264 ? 'ok' : 'fail',
+          results.h264 ? 'Compatível' : 'Não detectado',
+          'Baseline=' + (h264Base || 'não') + ' | Main=' + (h264Main || 'não') + ' | WebM=' + (webm || 'não'));
+
+        addRow('Codec Áudio AAC-LC',
+          results.aac ? 'ok' : 'warn',
+          results.aac ? 'Compatível' : 'Indisponível',
+          'AAC-LC=' + (aac || 'não'));
+
+        // 4. Armazenamento & Offline
+        var hasLS = false;
+        try { localStorage.setItem('__diag', '1'); localStorage.removeItem('__diag'); hasLS = true; } catch (e) {}
+        var hasIDB = typeof window.indexedDB !== 'undefined';
+        var hasCache = typeof window.caches !== 'undefined';
+        var hasSW = 'serviceWorker' in navigator;
+        results.offline = hasCache || hasIDB;
+
+        addRow('Armazenamento Persistente & Offline',
+          results.offline ? 'ok' : (hasLS ? 'warn' : 'fail'),
+          results.offline ? 'Completo' : (hasLS ? 'Parcial (somente manifesto)' : 'Indisponível'),
+          'CacheStorage=' + hasCache + ' | IndexedDB=' + hasIDB + ' | LocalStorage=' + hasLS + ' | SW=' + hasSW);
+
+        // 5. WebSocket & Fullscreen
+        var hasWS = typeof window.WebSocket === 'function';
+        var hasFS = !!(document.documentElement && (document.documentElement.requestFullscreen || document.documentElement.webkitRequestFullscreen));
+        addRow('WebSocket & Tela Cheia', 'ok', 'Verificado', 'WebSocket=' + hasWS + ' | Fullscreen API=' + hasFS);
+
+        // 6. Autoplay
+        var autoplayOk = 'Indeterminado';
+        try {
+          vid.muted = true;
+          var p = vid.play();
+          if (p && typeof p.then === 'function') {
+            p.then(function () { vid.pause(); }).catch(function () {});
+            autoplayOk = 'Suportado (com muted)';
+          } else {
+            autoplayOk = 'Legado (sem Promise)';
+          }
+        } catch (e) { autoplayOk = 'Restrito'; }
+        addRow('Reprodução Automática (Autoplay)', 'ok', autoplayOk, 'Vídeos iniciam em modo silencioso quando volume=0');
+
+        // 7. Conectividade & Velocidade com o Servidor
+        var t0 = new Date().getTime();
+        var xhr = new XMLHttpRequest();
+        xhr.open('GET', '/api/health?_=' + t0, true);
+        xhr.timeout = 8000;
+        xhr.onreadystatechange = function () {
+          if (xhr.readyState === 4) {
+            var lat = new Date().getTime() - t0;
+            if (xhr.status === 200) {
+              addRow('Conectividade com Servidor', 'ok', 'Online (' + lat + ' ms)', 'API /api/health respondeu 200 OK');
+              testSpeed(results);
+            } else {
+              addRow('Conectividade com Servidor', 'fail', 'Falha (HTTP ' + xhr.status + ')', 'Verifique rede ou certificado HTTPS');
+              finalizeClassification(results, false);
+            }
+          }
+        };
+        xhr.onerror = function () {
+          addRow('Conectividade com Servidor', 'fail', 'Offline', 'Não foi possível alcançar o servidor');
+          finalizeClassification(results, false);
+        };
+        xhr.send(null);
+      }
+
+      function testSpeed(results) {
+        var t0 = new Date().getTime();
+        var xhr = new XMLHttpRequest();
+        xhr.open('GET', '/api/diagnostico/speedtest?_=' + t0, true);
+        xhr.timeout = 10000;
+        xhr.onreadystatechange = function () {
+          if (xhr.readyState === 4) {
+            var elapsedSec = Math.max(0.01, (new Date().getTime() - t0) / 1000);
+            if (xhr.status === 200) {
+              var bytes = (xhr.responseText || '').length || 65536;
+              var mbps = ((bytes * 8) / elapsedSec / 1000000).toFixed(2);
+              addRow('Velocidade Estimada de Download', 'ok', mbps + ' Mbps', 'Teste de 64 KB em ' + Math.round(elapsedSec * 1000) + ' ms');
+            }
+            finalizeClassification(results, true);
+          }
+        };
+        xhr.onerror = function () { finalizeClassification(results, true); };
+        xhr.send(null);
+      }
+
+      function finalizeClassification(r, online) {
+        var perfil = 'padrao';
+        if (!r.h264) {
+          classEl.className = 'badge b-bad';
+          classEl.innerHTML = 'Classificação: Ambiente incompatível (sem suporte a H.264 — use o App Android Nativo)';
+          perfil = 'economico';
+        } else if (r.es6 && r.offline && online) {
+          classEl.className = 'badge b-full';
+          classEl.innerHTML = 'Classificação: Compatibilidade completa (Player Moderno + Offline-First)';
+          perfil = 'padrao';
+        } else if (r.es6 && online) {
+          classEl.className = 'badge b-part';
+          classEl.innerHTML = 'Classificação: Compatibilidade parcial (sem cache offline persistente — use App Android para offline completo)';
+          perfil = 'legado';
+        } else {
+          classEl.className = 'badge b-leg';
+          classEl.innerHTML = 'Classificação: Modo legado (Player ES5 otimizado para 1GB RAM / 480p-720p H.264 Baseline)';
+          perfil = 'economico';
+        }
+        addRow('Perfil de Vídeo Recomendado', 'ok', perfil.toUpperCase(), 'Selecionado automaticamente com base nas capacidades reais do dispositivo');
+      }
+
+      document.getElementById('btn-rerun').onclick = runDiagnostics;
+      document.getElementById('btn-back-player').onclick = function () { window.location.href = '/player.html'; };
+      document.getElementById('btn-legacy').onclick = function () { window.location.href = '/player.html?mode=legacy'; };
+      document.getElementById('btn-modern').onclick = function () { window.location.href = '/player.html?mode=modern'; };
+      document.getElementById('btn-reset').onclick = function () {
+        if (confirm('Desvincular este dispositivo e limpar o cache local?')) {
+          try {
+            localStorage.removeItem('samidia_v3_tv_id');
+            localStorage.removeItem('samidia_v3_device_token');
+            localStorage.removeItem('samidia_v3_playlist_cache');
+          } catch (e) {}
+          window.location.href = '/player.html';
+        }
+      };
+
+      runDiagnostics();
+    })();
+  </script>
+</body>
+</html>

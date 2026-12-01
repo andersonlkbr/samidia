@@ -1,0 +1,1017 @@
+/* SAmidia Player Modern v3.0.0 — Offline-First, Atômico, CacheStorage/IndexedDB
+   - Ativação atômica de playlists (mantém playlist anterior enquanto baixa a nova)
+   - Cache persistente de mídias com limpeza inteligente de órfãos
+   - Verificação de espaço, retentativa com backoff exponencial + jitter
+   - Liberação rigorosa de Object URLs, timers e elementos <video>
+   - Proof-of-Play com fila offline e deduplicação por evento_id */
+(() => {
+  'use strict';
+
+  const PLAYER_VERSION = '3.0.0-modern';
+  const STORAGE_PREFIX = 'samidia_v3_';
+  const MEDIA_CACHE_NAME = 'samidia-media-cache-v3';
+  const START_TIME = Date.now();
+
+  const viewportEl = document.getElementById('viewport');
+  const conteudoEl = document.getElementById('conteudo');
+  const rodapeEsqEl = document.getElementById('rodape-esq');
+  const rodapeDirEl = document.getElementById('rodape-dir');
+  const tickerBarEl = document.getElementById('ticker-bar');
+  const tickerTextEl = document.getElementById('ticker-text');
+  const brandLogoEl = document.getElementById('brand-logo');
+  const hotspotEl = document.getElementById('secret-hotspot');
+
+  const state = {
+    tvId: null,
+    deviceToken: null,
+    activePlaylist: [],
+    activeVersion: null,
+    etag: null,
+    noticias: [],
+    clima: null,
+    config: {
+      orientacao: 'horizontal',
+      modo_exibicao: 'cover',
+      rotacao: 0,
+      heartbeat_interval: 30,
+      sync_interval: 120,
+      perfil_video: 'padrao',
+      noticias_frequencia: 2,
+      clima_frequencia: 4,
+      noticias_duracao: 10,
+      clima_duracao: 9,
+      exibir_noticias: true,
+      exibir_clima: true,
+      exibir_relogio: true,
+      ticker_texto: '',
+      tela_contingencia_texto: '',
+      logo: '',
+      volume: 0,
+      aleatorio: false,
+    },
+    indice: 0,
+    anunciosRodados: 0,
+    falhasConsecutivas: 0,
+    backoffMs: 5000,
+    statusPlayer: 'aguardando',
+    progressoSync: 100,
+    midiaAtual: '',
+    ultimoErro: null,
+    syncing: false,
+    activeVideo: null,
+    activeMediaEl: null,
+    activeObjectUrl: null,
+    watchdogTimer: null,
+    syncTimer: null,
+    heartbeatTimer: null,
+    climaTimer: null,
+    clockTimer: null,
+    pairingTimer: null,
+    pairingCode: null,
+  };
+
+  /* =========================
+     STORAGE & HELPERS
+  ========================= */
+  const lsGet = (k) => {
+    try { return localStorage.getItem(STORAGE_PREFIX + k); } catch { return null; }
+  };
+  const lsSet = (k, v) => {
+    try { localStorage.setItem(STORAGE_PREFIX + k, v); } catch {}
+  };
+  const lsDel = (k) => {
+    try { localStorage.removeItem(STORAGE_PREFIX + k); } catch {}
+  };
+  const safeParse = (s, fb = null) => {
+    try { return JSON.parse(s); } catch { return fb; }
+  };
+  const escapeHtml = (s) =>
+    String(s ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const jitter = (ms) => ms + Math.floor(Math.random() * Math.min(3000, ms * 0.2));
+  const makeEventId = () => `ev_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+
+  async function apiFetch(url, opts = {}) {
+    const headers = Object.assign({}, opts.headers || {});
+    if (state.deviceToken) headers['X-Device-Token'] = state.deviceToken;
+    if (opts.body && typeof opts.body === 'object') {
+      headers['Content-Type'] = 'application/json';
+      opts.body = JSON.stringify(opts.body);
+    }
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId = controller ? setTimeout(() => controller.abort(), opts.timeout || 15000) : null;
+    try {
+      const res = await fetch(url, { ...opts, headers, signal: controller ? controller.signal : undefined });
+      return res;
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
+    }
+  }
+
+  /* =========================
+     CACHE PERSISTENTE DE MÍDIAS (Cache Storage + fallback direto)
+  ========================= */
+  const hasCacheStorage = () => typeof window.caches !== 'undefined' && typeof caches.open === 'function';
+
+  async function getStorageEstimate() {
+    try {
+      if (navigator.storage && navigator.storage.estimate) {
+        const est = await navigator.storage.estimate();
+        const total = est.quota || 0;
+        const used = est.usage || 0;
+        return { total, livre: Math.max(0, total - used), usado: used };
+      }
+    } catch {}
+    return { total: null, livre: null, usado: null };
+  }
+
+  async function cacheMediaUrl(url, expectedSha256) {
+    if (!url || !hasCacheStorage()) return true;
+    const cache = await caches.open(MEDIA_CACHE_NAME);
+    const existing = await cache.match(url);
+    const metaMap = safeParse(lsGet('media_hashes'), {});
+    if (existing && (!expectedSha256 || metaMap[url] === expectedSha256)) {
+      return true; // Já disponível e íntegro!
+    }
+
+    // Download com retentativas (até 3 tentativas com backoff)
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const res = await fetch(url, { cache: 'no-store' });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const blob = await res.blob();
+        if (blob.size === 0) throw new Error('Arquivo vazio');
+
+        // Verificação de integridade SHA-256 quando WebCrypto disponível
+        if (expectedSha256 && window.crypto && crypto.subtle) {
+          const buf = await blob.arrayBuffer();
+          const hashBuf = await crypto.subtle.digest('SHA-256', buf);
+          const hex = Array.from(new Uint8Array(hashBuf))
+            .map((b) => b.toString(16).padStart(2, '0'))
+            .join('');
+          if (hex !== expectedSha256) {
+            throw new Error('Falha na verificação de integridade SHA-256');
+          }
+        }
+
+        const cachedResp = new Response(blob, {
+          headers: { 'Content-Type': blob.type || res.headers.get('Content-Type') || 'application/octet-stream' },
+        });
+        await cache.put(url, cachedResp);
+        if (expectedSha256) {
+          metaMap[url] = expectedSha256;
+          lsSet('media_hashes', JSON.stringify(metaMap));
+        }
+        return true;
+      } catch (err) {
+        if (attempt < 2) await sleep(1500 * (attempt + 1));
+      }
+    }
+    return false;
+  }
+
+  async function resolvePlayableUrl(url) {
+    if (!url || !hasCacheStorage()) return { src: url, isObjectUrl: false };
+    try {
+      const cache = await caches.open(MEDIA_CACHE_NAME);
+      const match = await cache.match(url);
+      if (match) {
+        const blob = await match.blob();
+        const objUrl = URL.createObjectURL(blob);
+        return { src: objUrl, isObjectUrl: true };
+      }
+    } catch {}
+    return { src: url, isObjectUrl: false };
+  }
+
+  async function cleanupOrphanMedia(activeUrls) {
+    if (!hasCacheStorage()) return;
+    try {
+      const keepSet = new Set(activeUrls.filter(Boolean));
+      const cache = await caches.open(MEDIA_CACHE_NAME);
+      const keys = await cache.keys();
+      const metaMap = safeParse(lsGet('media_hashes'), {});
+      for (const req of keys) {
+        const pathname = new URL(req.url).pathname;
+        if (!keepSet.has(req.url) && !keepSet.has(pathname)) {
+          await cache.delete(req);
+          delete metaMap[req.url];
+          delete metaMap[pathname];
+        }
+      }
+      lsSet('media_hashes', JSON.stringify(metaMap));
+    } catch {}
+  }
+
+  /* =========================
+     MEMÓRIA & LAYOUT
+  ========================= */
+  function clearWatchdog() {
+    if (state.watchdogTimer) {
+      clearTimeout(state.watchdogTimer);
+      state.watchdogTimer = null;
+    }
+  }
+
+  function armWatchdog(ms, fn) {
+    clearWatchdog();
+    state.watchdogTimer = setTimeout(() => {
+      state.watchdogTimer = null;
+      fn();
+    }, ms);
+  }
+
+  function releaseActiveMedia() {
+    if (state.activeVideo) {
+      try {
+        state.activeVideo.onended = null;
+        state.activeVideo.onerror = null;
+        state.activeVideo.pause();
+        state.activeVideo.removeAttribute('src');
+        state.activeVideo.load();
+      } catch {}
+      state.activeVideo = null;
+    }
+    state.activeMediaEl = null;
+    if (state.activeObjectUrl) {
+      try { URL.revokeObjectURL(state.activeObjectUrl); } catch {}
+      state.activeObjectUrl = null;
+    }
+    conteudoEl.innerHTML = '';
+  }
+
+  function applyLayoutConfig() {
+    const cfg = state.config || {};
+    const rot = Number(cfg.rotacao) || 0;
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+
+    if (rot === 90 || rot === 270) {
+      viewportEl.style.width = `${h}px`;
+      viewportEl.style.height = `${w}px`;
+      viewportEl.style.top = `${(h - w) / 2}px`;
+      viewportEl.style.left = `${(w - h) / 2}px`;
+      viewportEl.style.transform = `rotate(${rot}deg)`;
+    } else if (rot === 180) {
+      viewportEl.style.width = '100%';
+      viewportEl.style.height = '100%';
+      viewportEl.style.top = '0';
+      viewportEl.style.left = '0';
+      viewportEl.style.transform = 'rotate(180deg)';
+    } else {
+      viewportEl.style.width = '100%';
+      viewportEl.style.height = '100%';
+      viewportEl.style.top = '0';
+      viewportEl.style.left = '0';
+      viewportEl.style.transform = '';
+    }
+
+    const classes = ['mode-modern'];
+    if (cfg.exibir_relogio === false && cfg.exibir_clima === false) classes.push('no-footer');
+    if (cfg.ticker_texto && String(cfg.ticker_texto).trim()) {
+      classes.push('has-ticker');
+      tickerTextEl.textContent = cfg.ticker_texto;
+      tickerBarEl.style.display = 'block';
+    } else {
+      tickerBarEl.style.display = 'none';
+    }
+    document.body.className = classes.join(' ');
+
+    if (cfg.logo) {
+      brandLogoEl.src = cfg.logo;
+      brandLogoEl.style.display = 'block';
+    } else {
+      brandLogoEl.style.display = 'none';
+    }
+  }
+
+  /* =========================
+     PROOF OF PLAY OFFLINE QUEUE
+  ========================= */
+  function queuePoP(evento) {
+    if (!state.tvId) return;
+    const list = safeParse(lsGet('pop_queue'), []) || [];
+    list.push(evento);
+    lsSet('pop_queue', JSON.stringify(list.slice(-300)));
+    flushPoP();
+  }
+
+  async function flushPoP() {
+    if (!state.tvId) return;
+    const list = safeParse(lsGet('pop_queue'), []) || [];
+    if (!list.length) return;
+    const batch = list.slice(0, 50);
+    try {
+      const res = await apiFetch('/api/relatorio', {
+        method: 'POST',
+        body: { tv_id: state.tvId, eventos: batch },
+        timeout: 10000,
+      });
+      if (res.ok) {
+        const cur = safeParse(lsGet('pop_queue'), []) || [];
+        cur.splice(0, batch.length);
+        lsSet('pop_queue', JSON.stringify(cur));
+      }
+    } catch {}
+  }
+
+  /* =========================
+     SINCRONIZAÇÃO INCREMENTAL + ATIVAÇÃO ATÔMICA
+  ========================= */
+  async function syncPlaylist(forceStart = false) {
+    if (!state.tvId || state.syncing) return;
+    state.syncing = true;
+
+    try {
+      const headers = {};
+      if (state.etag) headers['If-None-Match'] = state.etag;
+      const perfil = state.config.perfil_video || 'padrao';
+      const res = await apiFetch(`/api/playlist/${encodeURIComponent(state.tvId)}?perfil=${encodeURIComponent(perfil)}`, { headers });
+
+      if (res.status === 401) {
+        const errBody = await res.json().catch(() => ({}));
+        if (errBody.revogado) {
+          handleRevokedToken();
+          return;
+        }
+      }
+
+      if (res.status === 304) {
+        state.backoffMs = 5000;
+        scheduleNextSync();
+        return;
+      }
+
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const newEtag = res.headers.get('ETag');
+      const data = await res.json();
+
+      if (data && Array.isArray(data.playlist) && data.playlist.length > 0) {
+        const isFirstLoad = state.activePlaylist.length === 0;
+        const prevStatus = state.statusPlayer;
+
+        // Baixar conteúdos da NOVA playlist em background SEM interromper a playlist atual!
+        state.statusPlayer = 'sincronizando';
+        state.progressoSync = 0;
+
+        const mediaItems = data.playlist.filter((i) => (i.tipo === 'imagem' || i.tipo === 'video') && i.url && i.id !== 'fallback');
+        let downloaded = 0;
+        let failedCount = 0;
+
+        for (let i = 0; i < mediaItems.length; i++) {
+          const item = mediaItems[i];
+          const ok = await cacheMediaUrl(item.url, item.sha256);
+          if (!ok) failedCount++;
+          downloaded++;
+          state.progressoSync = Math.round((downloaded / Math.max(1, mediaItems.length)) * 100);
+        }
+
+        // Ativação atômica: não substitui uma playlist funcional por uma completamente quebrada
+        if (!isFirstLoad && mediaItems.length > 0 && failedCount === mediaItems.length) {
+          state.statusPlayer = prevStatus;
+          state.progressoSync = 100;
+          state.ultimoErro = 'Falha ao baixar mídias da nova playlist; mantendo playlist anterior.';
+          scheduleNextSync(30000);
+          return;
+        }
+
+        state.activePlaylist = data.playlist;
+        state.activeVersion = data.version || String(Date.now());
+        state.etag = newEtag;
+        if (data.config) state.config = { ...state.config, ...data.config };
+        state.progressoSync = 100;
+        state.ultimoErro = null;
+        state.backoffMs = 5000;
+
+        lsSet('playlist_cache', JSON.stringify({
+          version: state.activeVersion,
+          playlist: state.activePlaylist,
+          config: state.config,
+        }));
+
+        applyLayoutConfig();
+
+        // Limpa mídias órfãs protegendo todas as mídias ativas
+        cleanupOrphanMedia(state.activePlaylist.map((p) => p.url));
+
+        if (isFirstLoad || forceStart || !state.watchdogTimer) {
+          state.indice = 0;
+          tocar();
+        }
+      }
+
+      syncNoticias();
+      scheduleNextSync();
+    } catch (err) {
+      state.backoffMs = Math.min(120000, state.backoffMs * 2);
+      scheduleNextSync(state.backoffMs);
+    } finally {
+      state.syncing = false;
+    }
+  }
+
+  function scheduleNextSync(customMs) {
+    if (state.syncTimer) clearTimeout(state.syncTimer);
+    const base = customMs || (state.config.sync_interval || 120) * 1000;
+    state.syncTimer = setTimeout(() => syncPlaylist(false), jitter(base));
+  }
+
+  async function syncNoticias() {
+    if (!state.tvId || state.config.exibir_noticias === false) return;
+    try {
+      const res = await apiFetch(`/api/noticias/${encodeURIComponent(state.tvId)}`);
+      if (res.ok) {
+        const arr = await res.json();
+        if (Array.isArray(arr) && arr.length) state.noticias = arr;
+      }
+    } catch {}
+  }
+
+  async function syncClima() {
+    if (!state.tvId || state.config.exibir_clima === false) {
+      rodapeDirEl.textContent = '';
+      return;
+    }
+    try {
+      const res = await apiFetch(`/api/clima/${encodeURIComponent(state.tvId)}`);
+      if (res.ok) {
+        const c = await res.json();
+        if (c && c.cidade && c.temperatura !== undefined) {
+          state.clima = c;
+          rodapeDirEl.textContent = `${c.cidade} ${c.temperatura}°C`;
+          return;
+        }
+      }
+    } catch {}
+    if (!state.clima) rodapeDirEl.textContent = '';
+  }
+
+  /* =========================
+     HEARTBEAT + TELEMETRIA + COMANDOS REMOTOS
+  ========================= */
+  function detectAndroidVersion() {
+    const m = (navigator.userAgent || '').match(/Android\s([0-9.]+)/i);
+    return m ? `Android ${m[1]}` : 'Web/Desktop';
+  }
+
+  async function sendHeartbeat() {
+    if (!state.tvId) return;
+    const storage = await getStorageEstimate();
+    try {
+      const res = await apiFetch(`/api/ping/${encodeURIComponent(state.tvId)}`, {
+        method: 'POST',
+        body: {
+          status_player: state.statusPlayer,
+          versao_android: detectAndroidVersion(),
+          versao_player: PLAYER_VERSION,
+          navegador: (navigator.userAgent || '').slice(0, 150),
+          resolucao: `${window.screen.width}x${window.screen.height}`,
+          armazenamento_livre: storage.livre,
+          armazenamento_total: storage.total,
+          playlist_ativa: state.activeVersion || 'local',
+          midia_atual: state.midiaAtual,
+          progresso_sync: state.progressoSync,
+          ultimo_erro: state.ultimoErro,
+          uptime_segundos: Math.floor((Date.now() - START_TIME) / 1000),
+        },
+        timeout: 10000,
+      });
+
+      if (res.status === 401) {
+        const err = await res.json().catch(() => ({}));
+        if (err.revogado) {
+          handleRevokedToken();
+          return;
+        }
+      }
+
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data.comandos)) {
+          for (const cmd of data.comandos) executeCommand(cmd);
+        }
+        flushPoP();
+      }
+    } catch {}
+  }
+
+  async function ackCommand(cmdId, status, resultado) {
+    try {
+      await apiFetch(`/api/tv/${encodeURIComponent(state.tvId)}/comando/${encodeURIComponent(cmdId)}/ack`, {
+        method: 'POST',
+        body: { status, resultado: resultado || null },
+      });
+    } catch {}
+  }
+
+  function tryCapturePreview() {
+    const el = state.activeMediaEl;
+    if (!el) return null;
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = 320;
+      canvas.height = 180;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#000';
+      ctx.fillRect(0, 0, 320, 180);
+      ctx.drawImage(el, 0, 0, 320, 180);
+      return canvas.toDataURL('image/jpeg', 0.6);
+    } catch {
+      return null; // CORS tainted ou elemento incompatível
+    }
+  }
+
+  async function executeCommand(cmd) {
+    if (!cmd || !cmd.id) return;
+    switch (cmd.tipo) {
+      case 'atualizar_playlist':
+      case 'sincronizar':
+        state.etag = null;
+        await syncPlaylist(true);
+        return ackCommand(cmd.id, 'executado', { version: state.activeVersion });
+      case 'reiniciar_reproducao':
+        state.indice = 0;
+        state.anunciosRodados = 0;
+        tocar();
+        return ackCommand(cmd.id, 'executado');
+      case 'recarregar_player':
+        await ackCommand(cmd.id, 'executado');
+        setTimeout(() => window.location.reload(), 500);
+        return;
+      case 'limpar_cache':
+        if (hasCacheStorage()) await caches.delete(MEDIA_CACHE_NAME).catch(() => {});
+        lsDel('playlist_cache');
+        lsDel('media_hashes');
+        state.etag = null;
+        await syncPlaylist(true);
+        return ackCommand(cmd.id, 'executado', { cache_limpo: true });
+      case 'alterar_orientacao':
+        if (cmd.payload) {
+          if (cmd.payload.rotacao !== undefined) state.config.rotacao = Number(cmd.payload.rotacao) || 0;
+          if (cmd.payload.orientacao) state.config.orientacao = cmd.payload.orientacao;
+          applyLayoutConfig();
+        }
+        return ackCommand(cmd.id, 'executado');
+      case 'alterar_volume':
+        if (cmd.payload) {
+          state.config.volume = Number(cmd.payload.volume) || 0;
+          if (state.activeVideo) {
+            state.activeVideo.muted = state.config.volume <= 0;
+            state.activeVideo.volume = Math.max(0, Math.min(1, state.config.volume / 100));
+          }
+        }
+        return ackCommand(cmd.id, 'executado');
+      case 'diagnostico': {
+        const storage = await getStorageEstimate();
+        return ackCommand(cmd.id, 'executado', {
+          modo: 'modern',
+          versao: PLAYER_VERSION,
+          storage,
+          caps: window.__SAMIDIA_CAPS || {},
+          screen: `${window.screen.width}x${window.screen.height}`,
+        });
+      }
+      case 'capturar_previa': {
+        const dataUrl = tryCapturePreview();
+        if (dataUrl) return ackCommand(cmd.id, 'executado', { preview_data_url: dataUrl });
+        return ackCommand(cmd.id, 'nao_suportado', { motivo: 'Mídia atual não permite captura por política CORS ou tipo de slide' });
+      }
+      default:
+        return ackCommand(cmd.id, 'nao_suportado', { motivo: 'Comando desconhecido' });
+    }
+  }
+
+  function handleRevokedToken() {
+    clearTimers();
+    releaseActiveMedia();
+    lsDel('tv_id');
+    lsDel('device_token');
+    lsDel('playlist_cache');
+    state.tvId = null;
+    state.deviceToken = null;
+    startPairingFlow('Dispositivo revogado pelo administrador. Vincule novamente.');
+  }
+
+  /* =========================
+     RENDERIZAÇÃO DE MÍDIAS & WIDGETS
+  ========================= */
+  function getFitClass() {
+    const m = state.config.modo_exibicao || 'cover';
+    return ['cover', 'contain', 'fill', 'center'].includes(m) ? `fit-${m}` : 'fit-cover';
+  }
+
+  function renderContingencia(sub) {
+    releaseActiveMedia();
+    state.statusPlayer = 'erro';
+    state.midiaAtual = 'Contingência';
+    const titulo = state.config.tela_contingencia_texto || state.config.nome_tela || 'SAmídia Digital Signage';
+    conteudoEl.innerHTML = `
+      <div class="contingencia-screen"><div class="contingencia-cell">
+        <img class="contingencia-logo" src="/img/fallback.jpg" alt="SAmídia" />
+        <div class="contingencia-titulo">${escapeHtml(titulo)}</div>
+        <div class="contingencia-sub">${escapeHtml(sub || 'Tentando recuperar reprodução automaticamente...')}</div>
+      </div></div>`;
+    armWatchdog(15000, () => {
+      state.falhasConsecutivas = 0;
+      syncPlaylist(false);
+      tocar();
+    });
+  }
+
+  async function renderMidia(item) {
+    clearWatchdog();
+    conteudoEl.style.opacity = '0';
+    await sleep(180);
+    releaseActiveMedia();
+
+    const inicioMs = Date.now();
+    const durSec = Number(item.duracao) || (item.tipo === 'video' ? 20 : 10);
+    state.midiaAtual = item.nome || item.id;
+    state.statusPlayer = 'reproduzindo';
+
+    const finishSuccess = () => {
+      state.falhasConsecutivas = 0;
+      state.ultimoErro = null;
+      const fimMs = Date.now();
+      if (item.id !== 'fallback') {
+        queuePoP({
+          evento_id: makeEventId(),
+          tv_id: state.tvId,
+          campanha_id: item.campanha_id || null,
+          midia_id: item.id,
+          tipo: item.tipo,
+          inicio: inicioMs,
+          fim: fimMs,
+          duracao: Math.round((fimMs - inicioMs) / 1000),
+          concluida: true,
+        });
+      }
+      tocar();
+    };
+
+    const finishError = (reason) => {
+      state.falhasConsecutivas++;
+      state.ultimoErro = reason;
+      const fimMs = Date.now();
+      if (item.id !== 'fallback') {
+        queuePoP({
+          evento_id: makeEventId(),
+          tv_id: state.tvId,
+          campanha_id: item.campanha_id || null,
+          midia_id: item.id,
+          tipo: item.tipo,
+          inicio: inicioMs,
+          fim: fimMs,
+          duracao: Math.round((fimMs - inicioMs) / 1000),
+          concluida: false,
+          erro: reason,
+        });
+      }
+      if (state.falhasConsecutivas >= Math.max(state.activePlaylist.length, 3)) {
+        renderContingencia('Aguardando mídias válidas...');
+      } else {
+        tocar();
+      }
+    };
+
+    if (item.tipo === 'texto') {
+      conteudoEl.innerHTML = `
+        <div class="slide-texto"><div class="slide-texto-inner">
+          <div class="slide-texto-titulo">${escapeHtml(item.nome || 'Comunicado')}</div>
+          <div class="slide-texto-corpo">${escapeHtml(item.conteudo_texto || '')}</div>
+        </div></div>`;
+      conteudoEl.style.opacity = '1';
+      armWatchdog(durSec * 1000, finishSuccess);
+      return;
+    }
+
+    if (item.tipo === 'html') {
+      const iframe = document.createElement('iframe');
+      iframe.className = 'slide-html-frame';
+      iframe.setAttribute('sandbox', 'allow-same-origin');
+      iframe.srcdoc = item.conteudo_texto || '';
+      conteudoEl.appendChild(iframe);
+      conteudoEl.style.opacity = '1';
+      armWatchdog(durSec * 1000, finishSuccess);
+      return;
+    }
+
+    const resolved = await resolvePlayableUrl(item.url);
+    if (resolved.isObjectUrl) state.activeObjectUrl = resolved.src;
+
+    const wrap = document.createElement('div');
+    wrap.className = `midia-wrap ${getFitClass()}`;
+
+    if (item.tipo === 'imagem') {
+      const img = document.createElement('img');
+      img.className = 'midia-el';
+      img.crossOrigin = 'anonymous';
+      img.onload = () => { conteudoEl.style.opacity = '1'; };
+      img.onerror = () => finishError('Imagem indisponível ou corrompida');
+      img.src = resolved.src;
+      state.activeMediaEl = img;
+      wrap.appendChild(img);
+      conteudoEl.appendChild(wrap);
+      armWatchdog(durSec * 1000, finishSuccess);
+      return;
+    }
+
+    if (item.tipo === 'video') {
+      const video = document.createElement('video');
+      video.className = 'midia-el';
+      video.playsInline = true;
+      video.controls = false;
+      video.preload = 'auto';
+      const vol = Number(state.config.volume) || 0;
+      video.muted = vol <= 0;
+      video.volume = Math.max(0, Math.min(1, vol / 100));
+
+      state.activeVideo = video;
+      state.activeMediaEl = video;
+      video.onended = finishSuccess;
+      video.onerror = () => finishError('Erro de decodificação de vídeo');
+      video.src = resolved.src;
+      wrap.appendChild(video);
+      conteudoEl.appendChild(wrap);
+
+      try {
+        await video.play();
+        conteudoEl.style.opacity = '1';
+      } catch {
+        video.muted = true;
+        try {
+          await video.play();
+          conteudoEl.style.opacity = '1';
+        } catch {
+          finishError('Autoplay bloqueado pelo navegador');
+          return;
+        }
+      }
+
+      const safeDur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : durSec;
+      armWatchdog((safeDur + 12) * 1000, finishSuccess);
+      return;
+    }
+
+    finishError('Tipo de mídia desconhecido');
+  }
+
+  function renderNoticia() {
+    if (!state.noticias.length) return tocar();
+    releaseActiveMedia();
+    clearWatchdog();
+    const n = state.noticias[Math.floor(Math.random() * state.noticias.length)];
+    state.midiaAtual = `Notícia: ${n.titulo}`;
+    conteudoEl.innerHTML = `
+      <div class="noticia-full">
+        <img class="noticia-img" src="${escapeHtml(n.imagem || '/img/fallback.jpg')}" alt="" />
+        <div class="noticia-overlay">
+          <div class="noticia-badge">${escapeHtml(n.fonte || 'Últimas Notícias')}</div>
+          <div class="noticia-titulo">${escapeHtml(n.titulo)}</div>
+          ${n.resumo ? `<div class="noticia-resumo">${escapeHtml(n.resumo)}</div>` : ''}
+        </div>
+      </div>`;
+    conteudoEl.style.opacity = '1';
+    armWatchdog((state.config.noticias_duracao || 10) * 1000, tocar);
+  }
+
+  function getClimaIcon(cond) {
+    const d = String(cond || '').toLowerCase();
+    if (d.includes('rain') || d.includes('chuva')) return '🌧️';
+    if (d.includes('clear') || d.includes('limpo') || d.includes('sol')) return '☀️';
+    if (d.includes('thunder') || d.includes('tempest')) return '⚡';
+    return '⛅';
+  }
+
+  function renderClima() {
+    if (!state.clima || !state.clima.cidade) return tocar();
+    releaseActiveMedia();
+    clearWatchdog();
+    const c = state.clima;
+    state.midiaAtual = `Clima: ${c.cidade}`;
+    const prevHtml = (c.previsao || [])
+      .map(
+        (d) => `
+      <div class="clima-prev-col">
+        <div class="clima-prev-dia">${escapeHtml(d.dia)}</div>
+        <div class="clima-prev-ico">${getClimaIcon(d.condicao || d.descricao)}</div>
+        <div class="clima-prev-temp">${escapeHtml(d.max)}° <span class="clima-prev-min">${escapeHtml(d.min)}°</span></div>
+      </div>`
+      )
+      .join('');
+
+    conteudoEl.innerHTML = `
+      <div class="clima-full"><div class="clima-center"><div class="clima-card">
+        <div class="clima-hoje">
+          <div class="clima-temp">${escapeHtml(c.temperatura)}°</div>
+          <div class="clima-info">
+            <div class="clima-cidade">${escapeHtml(c.cidade)}${c.estado ? ' - ' + escapeHtml(c.estado) : ''}</div>
+            <div class="clima-desc">${escapeHtml(c.descricao || '')}</div>
+          </div>
+        </div>
+        <div class="clima-prev-table">${prevHtml}</div>
+      </div></div></div>`;
+    conteudoEl.style.opacity = '1';
+    armWatchdog((state.config.clima_duracao || 9) * 1000, tocar);
+  }
+
+  function tocar() {
+    clearWatchdog();
+    if (!state.activePlaylist.length) {
+      renderContingencia('Aguardando playlist do painel...');
+      return;
+    }
+
+    const nFreq = Number(state.config.noticias_frequencia) || 0;
+    const cFreq = Number(state.config.clima_frequencia) || 0;
+
+    if (state.config.exibir_noticias !== false && nFreq > 0 && state.anunciosRodados === nFreq && state.noticias.length) {
+      state.anunciosRodados++;
+      renderNoticia();
+      return;
+    }
+    if (state.config.exibir_clima !== false && cFreq > 0 && state.anunciosRodados >= cFreq && state.clima) {
+      state.anunciosRodados = 0;
+      renderClima();
+      return;
+    }
+
+    let item;
+    if (state.config.aleatorio && state.activePlaylist.length > 1) {
+      item = state.activePlaylist[Math.floor(Math.random() * state.activePlaylist.length)];
+    } else {
+      if (state.indice >= state.activePlaylist.length) state.indice = 0;
+      item = state.activePlaylist[state.indice];
+      state.indice = (state.indice + 1) % state.activePlaylist.length;
+    }
+
+    state.anunciosRodados++;
+    renderMidia(item);
+  }
+
+  function updateClock() {
+    if (state.config.exibir_relogio === false) {
+      rodapeEsqEl.textContent = '';
+      return;
+    }
+    const d = new Date();
+    const dia = d.toLocaleDateString('pt-BR', { weekday: 'long' });
+    const data = d.toLocaleDateString('pt-BR');
+    const hora = d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+    rodapeEsqEl.textContent = `${dia.charAt(0).toUpperCase() + dia.slice(1)} - ${data} - ${hora}`;
+  }
+
+  /* =========================
+     PAREAMENTO INTELIGENTE (6 DÍGITOS + QR CODE)
+  ========================= */
+  function startPairingFlow(msg) {
+    clearTimers();
+    releaseActiveMedia();
+    state.statusPlayer = 'aguardando';
+
+    const showUI = (code, statusMsg) => {
+      const claimUrl = `${window.location.origin}/admin/tvs?parear=${encodeURIComponent(code)}`;
+      conteudoEl.style.opacity = '1';
+      conteudoEl.innerHTML = `
+        <div class="pairing-screen"><div class="pairing-cell"><div class="pairing-box">
+          <div class="pairing-brand">SAmídia Player</div>
+          <div class="pairing-sub">Acesse <b>${escapeHtml(window.location.host)}/admin</b> → TVs → Parear Tela e digite o código:</div>
+          <div class="pairing-code">${escapeHtml(code)}</div>
+          <div class="pairing-meta">${escapeHtml(statusMsg)}</div>
+          <div class="pairing-meta" style="font-size:12px;color:#64748b;word-break:break-all;">Link rápido: ${escapeHtml(claimUrl)}</div>
+          <button type="button" class="pairing-btn" id="btn-new-code">Gerar novo código</button>
+          <button type="button" class="pairing-btn pairing-btn-sec" id="btn-diag">Central de Diagnóstico</button>
+        </div></div></div>`;
+      document.getElementById('btn-new-code')?.addEventListener('click', requestNewCode);
+      document.getElementById('btn-diag')?.addEventListener('click', () => { window.location.href = '/diagnostico.html'; });
+    };
+
+    const requestNewCode = async () => {
+      if (state.pairingTimer) clearTimeout(state.pairingTimer);
+      showUI('......', msg || 'Gerando código temporário...');
+      try {
+        const res = await apiFetch('/api/pairing/init', {
+          method: 'POST',
+          body: {
+            versao_android: detectAndroidVersion(),
+            versao_player: PLAYER_VERSION,
+            navegador: (navigator.userAgent || '').slice(0, 140),
+            resolucao: `${window.screen.width}x${window.screen.height}`,
+          },
+        });
+        if (!res.ok) throw new Error();
+        const data = await res.json();
+        state.pairingCode = data.code;
+        showUI(data.code, 'Código válido por 10 minutos (uso único). Aguardando vinculação...');
+        pollStatus();
+      } catch {
+        showUI('OFFLINE', 'Sem conexão com o servidor. Tentando novamente em 10s...');
+        state.pairingTimer = setTimeout(requestNewCode, 10000);
+      }
+    };
+
+    const pollStatus = () => {
+      state.pairingTimer = setTimeout(async () => {
+        try {
+          const res = await apiFetch(`/api/pairing/status/${encodeURIComponent(state.pairingCode)}`);
+          if (res.status === 410 || res.status === 404) {
+            requestNewCode();
+            return;
+          }
+          if (res.ok) {
+            const d = await res.json();
+            if (d.status === 'pareado' && d.tv_id) {
+              state.tvId = d.tv_id;
+              state.deviceToken = d.device_token || null;
+              lsSet('tv_id', state.tvId);
+              if (state.deviceToken) lsSet('device_token', state.deviceToken);
+              bootPlayback();
+              return;
+            }
+          }
+        } catch {}
+        pollStatus();
+      }, 4000);
+    };
+
+    requestNewCode();
+  }
+
+  function clearTimers() {
+    clearWatchdog();
+    clearTimeout(state.syncTimer);
+    clearInterval(state.heartbeatTimer);
+    clearInterval(state.climaTimer);
+    clearInterval(state.clockTimer);
+    clearTimeout(state.pairingTimer);
+  }
+
+  function bootPlayback() {
+    clearTimers();
+    updateClock();
+    state.clockTimer = setInterval(updateClock, 1000);
+
+    // Offline-first: inicia imediatamente com a última playlist válida local
+    const cached = safeParse(lsGet('playlist_cache'), null);
+    if (cached && Array.isArray(cached.playlist) && cached.playlist.length) {
+      state.activePlaylist = cached.playlist;
+      state.activeVersion = cached.version || 'cached';
+      if (cached.config) state.config = { ...state.config, ...cached.config };
+      applyLayoutConfig();
+      tocar();
+    } else {
+      applyLayoutConfig();
+    }
+
+    syncPlaylist(!cached);
+    syncClima();
+    sendHeartbeat();
+
+    state.heartbeatTimer = setInterval(sendHeartbeat, (state.config.heartbeat_interval || 30) * 1000);
+    state.climaTimer = setInterval(syncClima, 10 * 60 * 1000);
+
+    window.addEventListener('online', () => {
+      state.backoffMs = 5000;
+      syncPlaylist(false);
+      sendHeartbeat();
+      flushPoP();
+    });
+  }
+
+  // Atalho secreto (5 toques no canto superior direito ou Ctrl+Shift+D)
+  let tapCount = 0;
+  let lastTap = 0;
+  hotspotEl?.addEventListener('click', () => {
+    const now = Date.now();
+    tapCount = now - lastTap > 3000 ? 1 : tapCount + 1;
+    lastTap = now;
+    if (tapCount >= 5) {
+      tapCount = 0;
+      window.location.href = `/diagnostico.html?tv=${encodeURIComponent(state.tvId || '')}`;
+    }
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'd') {
+      window.location.href = `/diagnostico.html?tv=${encodeURIComponent(state.tvId || '')}`;
+    }
+  });
+  window.addEventListener('resize', applyLayoutConfig);
+
+  // Inicialização
+  const params = new URLSearchParams(window.location.search);
+  const urlTv = params.get('tv');
+  const urlToken = params.get('token');
+
+  state.tvId = urlTv || lsGet('tv_id');
+  state.deviceToken = urlToken || lsGet('device_token');
+  if (urlTv) lsSet('tv_id', urlTv);
+  if (urlToken) lsSet('device_token', urlToken);
+
+  if (!state.tvId) startPairingFlow();
+  else bootPlayback();
+})();

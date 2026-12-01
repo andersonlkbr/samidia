@@ -1,60 +1,54 @@
-const CACHE_NAME = "samidia-player-v2";
-
-const ARQUIVOS_BASE = [
-  "/player.html",
-  "/player.css",
-  "/player.js",
-  "/img/fallback.jpg"
+const SHELL_CACHE = 'samidia-shell-v3';
+const SHELL_ASSETS = [
+  '/player.html',
+  '/player.css?v=3.0.0',
+  '/player-modern.js?v=3.0.0',
+  '/player-legacy.js?v=3.0.0',
+  '/img/fallback.jpg',
 ];
 
-/* =========================
-   INSTALL
-========================= */
-self.addEventListener("install", event => {
+self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then(cache => cache.addAll(ARQUIVOS_BASE))
+    caches.open(SHELL_CACHE).then((cache) => cache.addAll(SHELL_ASSETS).catch(() => {}))
   );
   self.skipWaiting();
 });
 
-/* =========================
-   ACTIVATE
-========================= */
-self.addEventListener("activate", event => {
+self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then(keys =>
-      Promise.all(keys.filter(k => k !== CACHE_NAME).map(k => caches.delete(k)))
+    caches.keys().then((keys) =>
+      Promise.all(
+        keys
+          .filter((k) => k !== SHELL_CACHE && k !== 'samidia-media-cache-v3')
+          .map((k) => caches.delete(k))
+      )
     )
   );
   self.clients.claim();
 });
 
-/* =========================
-   FETCH
-========================= */
-self.addEventListener("fetch", event => {
+self.addEventListener('fetch', (event) => {
   const req = event.request;
+  if (req.method !== 'GET') return;
   const url = req.url;
 
-  // NÃO interceptar vídeos
-  if (
-    url.includes(".mp4") ||
-    url.includes(".webm") ||
-    url.includes("r2.cloudflarestorage.com")
-  ) {
+  // Nunca interceptar Range requests de vídeo nem APIs dinâmicas de controle
+  if (req.headers.get('range') || url.includes('/api/')) {
     return;
   }
 
-  // APIs
-  if (url.includes("/api/")) {
+  // Network-first para shell do player com fallback offline
+  if (url.includes('/player.html') || url.includes('/player.css') || url.includes('/player-modern.js') || url.includes('/player-legacy.js')) {
     event.respondWith(
-      fetch(req).catch(() => caches.match(req))
+      fetch(req)
+        .then((res) => {
+          if (res && res.status === 200) {
+            const clone = res.clone();
+            caches.open(SHELL_CACHE).then((c) => c.put(req, clone)).catch(() => {});
+          }
+          return res;
+        })
+        .catch(() => caches.match(req))
     );
-    return;
   }
-
-  // Arquivos estáticos
-  event.respondWith(
-    caches.match(req).then(cached => cached || fetch(req))
-  );
 });

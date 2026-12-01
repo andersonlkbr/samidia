@@ -1,93 +1,97 @@
 import React from 'react';
 import { NavLink } from 'react-router-dom';
-import { 
-  LayoutDashboard, 
-  Monitor, 
-  Megaphone, 
-  Building2, 
-  Users, 
-  BarChart3, 
-  Settings, 
-  LogOut 
+import {
+  LayoutDashboard,
+  Monitor,
+  Megaphone,
+  FolderOpen,
+  Building2,
+  Users,
+  BarChart3,
+  Settings,
+  LogOut,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 
-const linkClass = ({ isActive }) => 
-  `flex items-center gap-3 px-3 py-2 rounded-lg transition-colors ${
-    isActive ? 'bg-slate-800 text-blue-400' : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800/50'
-  }`;
-
-const Sidebar = ({ onClose }) => {
+const Sidebar = ({ onClose, collapsed = false, onToggleCollapse }) => {
   const { usuario, logout, isAdmin } = useAuth();
 
+  const linkClass = ({ isActive }) =>
+    `flex items-center ${collapsed ? 'md:justify-center' : ''} gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors ${
+      isActive
+        ? 'bg-blue-600/15 text-blue-400 border border-blue-500/25'
+        : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800/60 border border-transparent'
+    }`;
+
+  const navItems = [
+    { to: '/dashboard', icon: LayoutDashboard, label: 'Dashboard' },
+    { to: '/tvs', icon: Monitor, label: 'Telas & TVs' },
+    { to: '/campanhas', icon: Megaphone, label: 'Campanhas / Playlists' },
+    { to: '/midias', icon: FolderOpen, label: 'Biblioteca de Mídias' },
+    ...(isAdmin
+      ? [
+          { to: '/empresas', icon: Building2, label: 'Clientes / Empresas' },
+          { to: '/usuarios', icon: Users, label: 'Usuários' },
+        ]
+      : []),
+    { to: '/relatorios', icon: BarChart3, label: 'Proof of Play' },
+    { to: '/configuracoes', icon: Settings, label: 'Configurações' },
+  ];
+
   return (
-    <aside className="w-full h-full bg-slate-900 border-r border-slate-700 flex flex-col">
-      {/* Logo */}
-      <div className="h-16 flex items-center px-6 border-b border-slate-700">
-        <h1 className="text-xl font-bold text-slate-100 flex items-center gap-2">
-          SAmídia
-          <span className="w-2 h-2 rounded-full bg-blue-600"></span>
-        </h1>
+    <aside className="w-full h-full bg-slate-900 border-r border-slate-800 flex flex-col">
+      {/* Brand */}
+      <div className="h-14 flex items-center justify-between px-4 border-b border-slate-800">
+        <div className="flex items-center gap-2.5 overflow-hidden">
+          <span className="w-8 h-8 rounded-lg bg-gradient-to-br from-blue-600 to-orange-500 flex items-center justify-center font-black text-white text-sm shrink-0">
+            SA
+          </span>
+          {!collapsed && (
+            <span className="text-lg font-bold tracking-tight text-slate-100 truncate">
+              SA<span className="text-orange-400">mídia</span>
+            </span>
+          )}
+        </div>
+        {onToggleCollapse && (
+          <button
+            onClick={onToggleCollapse}
+            className="hidden md:flex p-1.5 text-slate-400 hover:text-slate-100 hover:bg-slate-800 rounded-lg"
+            title={collapsed ? 'Expandir menu' : 'Recolher menu'}
+          >
+            {collapsed ? <ChevronRight size={16} /> : <ChevronLeft size={16} />}
+          </button>
+        )}
       </div>
 
       {/* Navigation */}
       <nav className="flex-1 overflow-y-auto py-4 px-3 space-y-1">
-        <NavLink to="/dashboard" onClick={onClose} className={linkClass}>
-          <LayoutDashboard size={20} />
-          <span>Dashboard</span>
-        </NavLink>
-        
-        <NavLink to="/tvs" onClick={onClose} className={linkClass}>
-          <Monitor size={20} />
-          <span>TVs</span>
-        </NavLink>
-
-        <NavLink to="/campanhas" onClick={onClose} className={linkClass}>
-          <Megaphone size={20} />
-          <span>Campanhas</span>
-        </NavLink>
-
-        {isAdmin && (
-          <>
-            <NavLink to="/empresas" onClick={onClose} className={linkClass}>
-              <Building2 size={20} />
-              <span>Empresas</span>
+        {navItems.map((item) => {
+          const Icon = item.icon;
+          return (
+            <NavLink key={item.to} to={item.to} onClick={onClose} className={linkClass} title={item.label}>
+              <Icon size={19} className="shrink-0" />
+              <span className={collapsed ? 'md:hidden truncate' : 'truncate'}>{item.label}</span>
             </NavLink>
-
-            <NavLink to="/usuarios" onClick={onClose} className={linkClass}>
-              <Users size={20} />
-              <span>Usuários</span>
-            </NavLink>
-          </>
-        )}
-
-        <NavLink to="/relatorios" onClick={onClose} className={linkClass}>
-          <BarChart3 size={20} />
-          <span>Relatórios</span>
-        </NavLink>
-
-        <NavLink to="/configuracoes" onClick={onClose} className={linkClass}>
-          <Settings size={20} />
-          <span>Configurações</span>
-        </NavLink>
+          );
+        })}
       </nav>
 
-      {/* User Info & Logout */}
+      {/* User Info */}
       {usuario && (
-        <div className="p-4 border-t border-slate-700 bg-slate-900">
-          <div className="flex items-center justify-between">
-            <div className="flex flex-col">
-              <span className="text-sm font-medium text-slate-100 truncate w-32">{usuario.nome}</span>
-              <span className="inline-flex items-center px-2.5 py-0.5 mt-1 rounded-full text-xs font-medium bg-blue-600/20 text-blue-400 w-fit">
-                {usuario.role}
-              </span>
+        <div className="p-3 border-t border-slate-800 bg-slate-900">
+          <div className={`flex items-center ${collapsed ? 'md:justify-center' : 'justify-between'} gap-2`}>
+            <div className={`min-w-0 ${collapsed ? 'md:hidden' : ''}`}>
+              <p className="text-sm font-medium text-slate-100 truncate">{usuario.nome}</p>
+              <p className="text-xs text-blue-400 truncate">{usuario.role}</p>
             </div>
-            <button 
+            <button
               onClick={logout}
-              className="p-2 text-slate-400 hover:text-red-400 hover:bg-slate-800 rounded-lg transition-colors"
+              className="p-2 text-slate-400 hover:text-red-400 hover:bg-slate-800 rounded-lg transition-colors shrink-0"
               title="Sair"
             >
-              <LogOut size={20} />
+              <LogOut size={18} />
             </button>
           </div>
         </div>

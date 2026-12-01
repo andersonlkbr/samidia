@@ -4,7 +4,10 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "start": "node backend/server.js",
+    "test": "node --test tests/run-all.js",
+    "migrate": "node backend/scripts/migrate-v2.js",
+    "seed": "node backend/scripts/seed-admin.js"
   },
   "keywords": [],
   "author": "",

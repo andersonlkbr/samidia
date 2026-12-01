@@ -1,289 +1,678 @@
 const express = require('express');
-const router = express.Router();
-const db = require('../database');
+const crypto = require('crypto');
 const { v4: uuidv4 } = require('uuid');
+const router = express.Router();
 
-/* === SECTION: Helpers === */
-function gerarPIN() {
-    return String(Math.floor(100000 + Math.random() * 900000));
-}
+const db = require('../database');
+const {
+  autenticar,
+  autenticarDispositivo,
+  gerarDeviceToken,
+  getEmpresaId,
+  podeAcessarEmpresa,
+} = require('../middleware/auth');
+const { createRateLimiter, registrarAuditoria } = require('../middleware/security');
 
-function gerarPinUnico(callback) {
-    const pin = gerarPIN();
-    db.get(`SELECT id FROM tvs WHERE pin = ?`, [pin], (err, row) => {
-        if (err) return callback(err);
-        if (row) {
-            gerarPinUnico(callback);
-        } else {
-            callback(null, pin);
-        }
-    });
-}
+const CURRENT_PLAYER_VERSION = '3.0.0';
 
-/* === SECTION: Routes === */
+const COMANDOS_PERMITIDOS = new Set([
+  'atualizar_playlist',
+  'reiniciar_reproducao',
+  'recarregar_player',
+  'limpar_cache',
+  'sincronizar',
+  'alterar_orientacao',
+  'alterar_volume',
+  'diagnostico',
+  'capturar_previa',
+]);
 
-// 1. GET / - List all TVs
-router.get('/', (req, res) => {
-    let sql = `SELECT * FROM tvs`;
-    let params = [];
-    
-    if (req.query.empresa_id) {
-        sql += ` WHERE empresa_id = ?`;
-        params.push(req.query.empresa_id);
-    }
-    
-    db.all(sql, params, (err, rows) => {
-        if (err) {
-            console.error('Erro ao buscar TVs:', err);
-            return res.status(500).json({ error: 'Erro ao buscar TVs' });
-        }
-        
-        const now = Date.now();
-        const tvs = rows.map(tv => ({
-            ...tv,
-            online: tv.ultimo_ping ? (now - tv.ultimo_ping < 60000) : false
-        }));
-        
-        res.json(tvs);
-    });
+const pinLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 25,
+  message: 'Muitas tentativas de pareamento por PIN. Aguarde alguns minutos.',
 });
 
-// 2. GET /:id - Get single TV by ID
-router.get('/:id', (req, res) => {
-    db.get(`SELECT * FROM tvs WHERE id = ?`, [req.params.id], (err, row) => {
-        if (err) {
-            console.error('Erro ao buscar TV:', err);
-            return res.status(500).json({ error: 'Erro ao buscar TV' });
-        }
-        if (!row) {
-            return res.status(404).json({ error: 'TV não encontrada' });
-        }
-        res.json(row);
+async function gerarPinUnico() {
+  for (let i = 0; i < 15; i++) {
+    const pin = String(crypto.randomInt(100000, 999999));
+    const row = await db.getAsync('SELECT id FROM tvs WHERE pin = ?', [pin]);
+    if (!row) return pin;
+  }
+  return String(crypto.randomInt(100000, 999999));
+}
+
+function classificarStatus(tv, now) {
+  const intervaloMs = Math.max((tv.heartbeat_interval || 30) * 2.5 * 1000, 75000);
+  const online = Boolean(tv.ultimo_ping && now - tv.ultimo_ping < intervaloMs);
+
+  if (!tv.ultimo_ping) {
+    return { online: false, status_computado: 'aguardando' };
+  }
+  if (!online) {
+    return { online: false, status_computado: 'offline' };
+  }
+  if (tv.ultimo_erro || tv.status_player === 'erro') {
+    return { online: true, status_computado: 'erro' };
+  }
+  if (tv.status_player === 'sincronizando' || (tv.progresso_sync !== null && tv.progresso_sync < 100)) {
+    return { online: true, status_computado: 'sincronizando' };
+  }
+  if (tv.versao_player && tv.versao_player !== CURRENT_PLAYER_VERSION && !tv.versao_player.startsWith('3.')) {
+    return { online: true, status_computado: 'desatualizado' };
+  }
+  if (tv.status_player === 'reproduzindo') {
+    return { online: true, status_computado: 'reproduzindo' };
+  }
+  return { online: true, status_computado: 'online' };
+}
+
+/* =========================
+   ROTAS PÚBLICAS / DISPOSITIVO
+========================= */
+
+// Parear TV por PIN legado (emite/retorna device_token individual)
+router.post('/parear', pinLimiter, async (req, res) => {
+  const pin = String(req.body?.pin || '').trim();
+  if (!pin) {
+    return res.status(400).json({ erro: 'PIN é obrigatório', error: 'PIN é obrigatório' });
+  }
+
+  try {
+    const tv = await db.getAsync(
+      'SELECT id, nome, cidade, estado, orientacao, resolucao, device_token, token_revogado FROM tvs WHERE pin = ?',
+      [pin]
+    );
+    if (!tv) {
+      return res.status(404).json({ erro: 'PIN inválido ou não encontrado', error: 'PIN inválido ou não encontrado' });
+    }
+
+    let token = tv.device_token;
+    if (!token || tv.token_revogado) {
+      token = gerarDeviceToken();
+      await db.runAsync(
+        'UPDATE tvs SET device_token = ?, token_revogado = 0 WHERE id = ?',
+        [token, tv.id]
+      );
+    }
+
+    res.json({
+      id: tv.id,
+      tvId: tv.id,
+      nome: tv.nome,
+      cidade: tv.cidade,
+      estado: tv.estado,
+      orientacao: tv.orientacao,
+      resolucao: tv.resolucao,
+      device_token: token,
     });
+  } catch (err) {
+    console.error('Erro ao parear TV:', err);
+    res.status(500).json({ erro: 'Erro interno ao parear' });
+  }
 });
 
-// 3. POST / - Create TV
-router.post('/', (req, res) => {
-    const { nome, cidade, estado, empresa_id } = req.body;
-    
-    if (!nome || !empresa_id) {
-        return res.status(400).json({ error: 'Nome e empresa_id são obrigatórios' });
+// Dispositivo reporta resultado de comando remoto
+router.post('/:tvId/comando/:cmdId/ack', autenticarDispositivo, async (req, res) => {
+  const { tvId, cmdId } = req.params;
+  const { status, resultado } = req.body || {};
+  const allowedStatus = ['executado', 'nao_suportado', 'erro'];
+  const finalStatus = allowedStatus.includes(status) ? status : 'executado';
+
+  try {
+    const result = await db.runAsync(
+      `UPDATE comandos_tv
+       SET status = ?, resultado_json = ?, concluido_em = ?
+       WHERE id = ? AND tv_id = ?`,
+      [finalStatus, resultado ? JSON.stringify(resultado) : null, Date.now(), cmdId, tvId]
+    );
+
+    if (result.changes === 0) {
+      return res.status(404).json({ erro: 'Comando não encontrado' });
     }
-    
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('Erro ack comando:', err);
+    res.status(500).json({ erro: 'Erro ao confirmar comando' });
+  }
+});
+
+/* =========================
+   GRUPOS DE TELAS (Autenticado)
+   Definido ANTES de /:id para não conflitar
+========================= */
+router.get('/grupos/listar', autenticar, async (req, res) => {
+  try {
+    const empresaId = getEmpresaId(req);
+    let sql = `
+      SELECT g.*,
+             (SELECT COUNT(*) FROM grupo_tvs gt WHERE gt.grupo_id = g.id) as total_tvs
+      FROM grupos_tv g
+    `;
+    const params = [];
+    if (empresaId) {
+      sql += ' WHERE g.empresa_id = ?';
+      params.push(empresaId);
+    }
+    sql += ' ORDER BY g.criado_em DESC';
+    const grupos = await db.allAsync(sql, params);
+
+    for (const g of grupos) {
+      const tvs = await db.allAsync('SELECT tv_id FROM grupo_tvs WHERE grupo_id = ?', [g.id]);
+      g.tv_ids = tvs.map((t) => t.tv_id);
+    }
+    res.json(grupos);
+  } catch (err) {
+    console.error('Erro listar grupos:', err);
+    res.status(500).json({ erro: 'Erro ao listar grupos' });
+  }
+});
+
+router.post('/grupos', autenticar, async (req, res) => {
+  const { nome, descricao, empresa_id, tv_ids } = req.body || {};
+  if (!nome || !String(nome).trim()) {
+    return res.status(400).json({ erro: 'Nome do grupo é obrigatório' });
+  }
+  const targetEmpresa =
+    req.usuario.role === 'super_admin' ? empresa_id || req.usuario.empresa_id : req.usuario.empresa_id;
+
+  try {
     const id = uuidv4();
-    
-    gerarPinUnico((err, pin) => {
-        if (err) {
-            console.error('Erro ao gerar PIN:', err);
-            return res.status(500).json({ error: 'Erro ao gerar PIN' });
-        }
-        
-        const sql = `
-            INSERT INTO tvs (id, empresa_id, nome, cidade, estado, pin, orientacao, noticias_frequencia, clima_frequencia, noticias_duracao, clima_duracao)
-            VALUES (?, ?, ?, ?, ?, ?, 'horizontal', 2, 4, 10, 9)
-        `;
-        const params = [id, empresa_id, nome, cidade || null, estado || null, pin];
-        
-        db.run(sql, params, function(err) {
-            if (err) {
-                console.error('Erro ao criar TV:', err);
-                return res.status(500).json({ error: 'Erro ao criar TV' });
-            }
-            res.status(201).json({ id, pin, message: 'TV criada com sucesso' });
-        });
-    });
-});
+    await db.runAsync(
+      'INSERT INTO grupos_tv (id, empresa_id, nome, descricao, criado_em) VALUES (?, ?, ?, ?, ?)',
+      [id, targetEmpresa, String(nome).trim(), descricao || '', Date.now()]
+    );
 
-// 8. POST /parear - Pair TV by PIN
-router.post('/parear', (req, res) => {
-    const { pin } = req.body;
-    
-    if (!pin) {
-        return res.status(400).json({ error: 'PIN é obrigatório' });
+    if (Array.isArray(tv_ids) && tv_ids.length > 0) {
+      for (const tid of tv_ids) {
+        await db.runAsync('INSERT OR IGNORE INTO grupo_tvs (grupo_id, tv_id) VALUES (?, ?)', [id, tid]);
+      }
     }
-    
-    db.get(`SELECT id, nome, cidade, estado FROM tvs WHERE pin = ?`, [pin], (err, row) => {
-        if (err) {
-            console.error('Erro ao parear TV:', err);
-            return res.status(500).json({ error: 'Erro interno ao parear' });
-        }
-        if (!row) {
-            return res.status(404).json({ error: 'PIN inválido ou não encontrado' });
-        }
-        res.json(row);
-    });
+
+    registrarAuditoria(db, req, 'criar_grupo_tv', 'grupo_tv', id, { nome });
+    res.status(201).json({ id, nome: String(nome).trim(), descricao: descricao || '', empresa_id: targetEmpresa });
+  } catch (err) {
+    console.error('Erro criar grupo:', err);
+    res.status(500).json({ erro: 'Erro ao criar grupo' });
+  }
 });
 
-// 4. PUT /:id - Update TV
-router.put('/:id', (req, res) => {
-    const { nome, cidade, estado, empresa_id, orientacao } = req.body;
-    const { id } = req.params;
-    
-    let updates = [];
-    let params = [];
-    
-    if (nome !== undefined) { updates.push('nome = ?'); params.push(nome); }
-    if (cidade !== undefined) { updates.push('cidade = ?'); params.push(cidade); }
-    if (estado !== undefined) { updates.push('estado = ?'); params.push(estado); }
-    if (empresa_id !== undefined) { updates.push('empresa_id = ?'); params.push(empresa_id); }
-    if (orientacao !== undefined) { updates.push('orientacao = ?'); params.push(orientacao); }
-    
+router.put('/grupos/:grupoId', autenticar, async (req, res) => {
+  const { grupoId } = req.params;
+  const { nome, descricao, tv_ids } = req.body || {};
+
+  try {
+    const grupo = await db.getAsync('SELECT * FROM grupos_tv WHERE id = ?', [grupoId]);
+    if (!grupo) return res.status(404).json({ erro: 'Grupo não encontrado' });
+    if (!podeAcessarEmpresa(req, grupo.empresa_id)) {
+      return res.status(403).json({ erro: 'Sem permissão para editar este grupo' });
+    }
+
+    await db.runAsync('UPDATE grupos_tv SET nome = ?, descricao = ? WHERE id = ?', [
+      nome !== undefined ? String(nome).trim() : grupo.nome,
+      descricao !== undefined ? descricao : grupo.descricao,
+      grupoId,
+    ]);
+
+    if (Array.isArray(tv_ids)) {
+      await db.runAsync('DELETE FROM grupo_tvs WHERE grupo_id = ?', [grupoId]);
+      for (const tid of tv_ids) {
+        await db.runAsync('INSERT OR IGNORE INTO grupo_tvs (grupo_id, tv_id) VALUES (?, ?)', [grupoId, tid]);
+      }
+    }
+
+    res.json({ sucesso: true });
+  } catch (err) {
+    console.error('Erro editar grupo:', err);
+    res.status(500).json({ erro: 'Erro ao atualizar grupo' });
+  }
+});
+
+router.delete('/grupos/:grupoId', autenticar, async (req, res) => {
+  const { grupoId } = req.params;
+  try {
+    const grupo = await db.getAsync('SELECT * FROM grupos_tv WHERE id = ?', [grupoId]);
+    if (!grupo) return res.status(404).json({ erro: 'Grupo não encontrado' });
+    if (!podeAcessarEmpresa(req, grupo.empresa_id)) {
+      return res.status(403).json({ erro: 'Sem permissão' });
+    }
+    await db.runAsync('DELETE FROM grupos_tv WHERE id = ?', [grupoId]);
+    res.json({ sucesso: true });
+  } catch (err) {
+    res.status(500).json({ erro: 'Erro ao excluir grupo' });
+  }
+});
+
+/* =========================
+   CRUD DE TVS (Autenticado + Multi-tenant)
+========================= */
+
+// GET / - Listar TVs
+router.get('/', autenticar, async (req, res) => {
+  try {
+    const empresaId = getEmpresaId(req);
+    let sql = `
+      SELECT t.*, e.nome as empresa_nome,
+             (SELECT COUNT(*) FROM campanha_tvs ct WHERE ct.tv_id = t.id) as campanhas_count
+      FROM tvs t
+      LEFT JOIN empresas e ON t.empresa_id = e.id
+    `;
+    const params = [];
+    if (empresaId) {
+      sql += ' WHERE t.empresa_id = ?';
+      params.push(empresaId);
+    }
+    sql += ' ORDER BY t.nome ASC';
+
+    const rows = await db.allAsync(sql, params);
+    const now = Date.now();
+    const tvs = rows.map((tv) => {
+      const { online, status_computado } = classificarStatus(tv, now);
+      return {
+        ...tv,
+        online,
+        status_computado,
+        empresa: tv.empresa_id ? { id: tv.empresa_id, nome: tv.empresa_nome } : null,
+        diagnostico: tv.diagnostico_json ? safeJsonParse(tv.diagnostico_json) : null,
+      };
+    });
+
+    res.json(tvs);
+  } catch (err) {
+    console.error('Erro ao buscar TVs:', err);
+    res.status(500).json({ erro: 'Erro ao buscar TVs' });
+  }
+});
+
+// GET /:id - Detalhes da TV
+router.get('/:id', autenticar, async (req, res) => {
+  try {
+    const tv = await db.getAsync(
+      `SELECT t.*, e.nome as empresa_nome FROM tvs t LEFT JOIN empresas e ON t.empresa_id = e.id WHERE t.id = ?`,
+      [req.params.id]
+    );
+    if (!tv) return res.status(404).json({ erro: 'TV não encontrada' });
+    if (!podeAcessarEmpresa(req, tv.empresa_id)) {
+      return res.status(403).json({ erro: 'Sem permissão para acessar esta TV' });
+    }
+
+    const { online, status_computado } = classificarStatus(tv, Date.now());
+    const campanhas = await db.allAsync(
+      `SELECT c.id, c.nome, c.ativo, c.prioridade, c.emergencial, c.contingencia
+       FROM campanhas c
+       JOIN campanha_tvs ct ON ct.campanha_id = c.id
+       WHERE ct.tv_id = ?`,
+      [tv.id]
+    );
+
+    res.json({
+      ...tv,
+      online,
+      status_computado,
+      empresa: tv.empresa_id ? { id: tv.empresa_id, nome: tv.empresa_nome } : null,
+      diagnostico: tv.diagnostico_json ? safeJsonParse(tv.diagnostico_json) : null,
+      campanhas,
+    });
+  } catch (err) {
+    console.error('Erro ao buscar TV:', err);
+    res.status(500).json({ erro: 'Erro ao buscar TV' });
+  }
+});
+
+// POST / - Criar TV
+router.post('/', autenticar, async (req, res) => {
+  const { nome, cidade, estado, empresa_id, orientacao, resolucao, timezone } = req.body || {};
+  const targetEmpresa =
+    req.usuario.role === 'super_admin' ? empresa_id || req.usuario.empresa_id : req.usuario.empresa_id;
+
+  if (!nome || !String(nome).trim() || !targetEmpresa) {
+    return res.status(400).json({ erro: 'Nome e empresa são obrigatórios', error: 'Nome e empresa são obrigatórios' });
+  }
+
+  try {
+    const id = uuidv4();
+    const pin = await gerarPinUnico();
+    const deviceToken = gerarDeviceToken();
+
+    await db.runAsync(
+      `INSERT INTO tvs (
+        id, empresa_id, nome, cidade, estado, pin, device_token, token_revogado,
+        orientacao, resolucao, timezone, status_player,
+        noticias_frequencia, clima_frequencia, noticias_duracao, clima_duracao
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 'aguardando', 2, 4, 10, 9)`,
+      [
+        id,
+        targetEmpresa,
+        String(nome).trim(),
+        cidade || null,
+        estado ? String(estado).toUpperCase().slice(0, 2) : null,
+        pin,
+        deviceToken,
+        orientacao || 'horizontal',
+        resolucao || '1920x1080',
+        timezone || 'America/Sao_Paulo',
+      ]
+    );
+
+    registrarAuditoria(db, req, 'criar_tv', 'tv', id, { nome });
+    res.status(201).json({
+      id,
+      pin,
+      device_token: deviceToken,
+      message: 'TV criada com sucesso',
+      mensagem: 'TV criada com sucesso',
+    });
+  } catch (err) {
+    console.error('Erro ao criar TV:', err);
+    res.status(500).json({ erro: 'Erro ao criar TV' });
+  }
+});
+
+// PUT /:id - Atualizar TV
+router.put('/:id', autenticar, async (req, res) => {
+  const { id } = req.params;
+  try {
+    const tv = await db.getAsync('SELECT * FROM tvs WHERE id = ?', [id]);
+    if (!tv) return res.status(404).json({ erro: 'TV não encontrada' });
+    if (!podeAcessarEmpresa(req, tv.empresa_id)) {
+      return res.status(403).json({ erro: 'Sem permissão para editar esta TV' });
+    }
+
+    const allowedFields = [
+      'nome',
+      'cidade',
+      'estado',
+      'orientacao',
+      'resolucao',
+      'modo_exibicao',
+      'rotacao',
+      'timezone',
+      'perfil_video',
+    ];
+    if (req.usuario.role === 'super_admin') allowedFields.push('empresa_id');
+
+    const updates = [];
+    const params = [];
+    for (const field of allowedFields) {
+      if (req.body[field] !== undefined) {
+        updates.push(`${field} = ?`);
+        params.push(field === 'estado' && req.body[field] ? String(req.body[field]).toUpperCase().slice(0, 2) : req.body[field]);
+      }
+    }
+
     if (updates.length === 0) {
-        return res.status(400).json({ error: 'Nenhum campo para atualizar' });
+      return res.status(400).json({ erro: 'Nenhum campo para atualizar' });
     }
-    
+
     params.push(id);
-    
-    const sql = `UPDATE tvs SET ${updates.join(', ')} WHERE id = ?`;
-    
-    db.run(sql, params, function(err) {
-        if (err) {
-            console.error('Erro ao atualizar TV:', err);
-            return res.status(500).json({ error: 'Erro ao atualizar TV' });
-        }
-        if (this.changes === 0) {
-            return res.status(404).json({ error: 'TV não encontrada' });
-        }
-        res.json({ message: 'TV atualizada com sucesso' });
+    await db.runAsync(`UPDATE tvs SET ${updates.join(', ')} WHERE id = ?`, params);
+    registrarAuditoria(db, req, 'atualizar_tv', 'tv', id);
+    res.json({ sucesso: true, message: 'TV atualizada com sucesso' });
+  } catch (err) {
+    console.error('Erro ao atualizar TV:', err);
+    res.status(500).json({ erro: 'Erro ao atualizar TV' });
+  }
+});
+
+// DELETE /:id - Excluir TV
+router.delete('/:id', autenticar, async (req, res) => {
+  const { id } = req.params;
+  try {
+    const tv = await db.getAsync('SELECT * FROM tvs WHERE id = ?', [id]);
+    if (!tv) return res.status(404).json({ erro: 'TV não encontrada' });
+    if (!podeAcessarEmpresa(req, tv.empresa_id)) {
+      return res.status(403).json({ erro: 'Sem permissão para excluir esta TV' });
+    }
+
+    await db.withTransaction(async () => {
+      await db.runAsync('DELETE FROM campanha_tvs WHERE tv_id = ?', [id]);
+      await db.runAsync('DELETE FROM grupo_tvs WHERE tv_id = ?', [id]);
+      await db.runAsync('DELETE FROM comandos_tv WHERE tv_id = ?', [id]);
+      await db.runAsync('DELETE FROM midias WHERE tv_id = ?', [id]);
+      await db.runAsync('DELETE FROM tvs WHERE id = ?', [id]);
     });
+
+    registrarAuditoria(db, req, 'excluir_tv', 'tv', id, { nome: tv.nome });
+    res.json({ sucesso: true, message: 'TV e dependências deletadas com sucesso' });
+  } catch (err) {
+    console.error('Erro ao deletar TV:', err);
+    res.status(500).json({ erro: 'Erro ao deletar TV' });
+  }
 });
 
-// 5. DELETE /:id - Delete TV and cascade
-router.delete('/:id', (req, res) => {
-    const { id } = req.params;
-    
-    db.serialize(() => {
-        db.run('BEGIN TRANSACTION');
-        
-        db.run(`DELETE FROM campanha_tvs WHERE tv_id = ?`, [id], function(err) {
-            if (err) {
-                console.error('Erro ao deletar de campanha_tvs:', err);
-                db.run('ROLLBACK');
-                return res.status(500).json({ error: 'Erro ao deletar dependências da TV' });
-            }
-            
-            db.run(`DELETE FROM midias WHERE tv_id = ?`, [id], function(err) {
-                if (err) {
-                    console.error('Erro ao deletar midias:', err);
-                    db.run('ROLLBACK');
-                    return res.status(500).json({ error: 'Erro ao deletar dependências da TV' });
-                }
-                
-                db.run(`DELETE FROM tvs WHERE id = ?`, [id], function(err) {
-                    if (err) {
-                        console.error('Erro ao deletar TV:', err);
-                        db.run('ROLLBACK');
-                        return res.status(500).json({ error: 'Erro ao deletar TV' });
-                    }
-                    if (this.changes === 0) {
-                        db.run('ROLLBACK');
-                        return res.status(404).json({ error: 'TV não encontrada' });
-                    }
-                    
-                    db.run('COMMIT', (err) => {
-                        if (err) {
-                            console.error('Erro no commit:', err);
-                            return res.status(500).json({ error: 'Erro ao deletar TV' });
-                        }
-                        res.json({ message: 'TV e dependências deletadas com sucesso' });
-                    });
-                });
-            });
-        });
-    });
-});
+// PUT /:id/config - Configurações avançadas do Player
+router.put('/:id/config', autenticar, async (req, res) => {
+  const { id } = req.params;
+  try {
+    const tv = await db.getAsync('SELECT * FROM tvs WHERE id = ?', [id]);
+    if (!tv) return res.status(404).json({ erro: 'TV não encontrada' });
+    if (!podeAcessarEmpresa(req, tv.empresa_id)) {
+      return res.status(403).json({ erro: 'Sem permissão' });
+    }
 
-// 6. PUT /:id/tema - Update visual config
-router.put('/:id/tema', (req, res) => {
-    const { tema_cor, tema_texto, logo } = req.body;
-    const { id } = req.params;
-    
-    db.run(
-        `UPDATE tvs SET tema_cor = ?, tema_texto = ?, logo = ? WHERE id = ?`,
-        [tema_cor, tema_texto, logo, id],
-        function(err) {
-            if (err) {
-                console.error('Erro ao atualizar tema da TV:', err);
-                return res.status(500).json({ error: 'Erro ao atualizar tema' });
-            }
-            if (this.changes === 0) {
-                return res.status(404).json({ error: 'TV não encontrada' });
-            }
-            res.json({ message: 'Tema atualizado com sucesso' });
+    const allowed = [
+      'noticias_frequencia',
+      'clima_frequencia',
+      'noticias_duracao',
+      'clima_duracao',
+      'orientacao',
+      'resolucao',
+      'modo_exibicao',
+      'rotacao',
+      'timezone',
+      'heartbeat_interval',
+      'sync_interval',
+      'perfil_video',
+      'exibir_noticias',
+      'exibir_clima',
+      'exibir_relogio',
+      'ticker_texto',
+      'tela_contingencia_texto',
+      'tema_cor',
+      'tema_texto',
+      'logo',
+      'volume',
+    ];
+
+    const updates = [];
+    const params = [];
+    for (const key of allowed) {
+      if (req.body[key] !== undefined) {
+        updates.push(`${key} = ?`);
+        let val = req.body[key];
+        if (['exibir_noticias', 'exibir_clima', 'exibir_relogio'].includes(key)) {
+          val = val ? 1 : 0;
         }
-    );
-});
+        params.push(val);
+      }
+    }
 
-// 7. GET /:id/tema - Get visual config
-router.get('/:id/tema', (req, res) => {
-    const { id } = req.params;
-    
-    db.get(
-        `SELECT tema_cor, tema_texto, logo FROM tvs WHERE id = ?`,
-        [id],
-        (err, row) => {
-            if (err) {
-                console.error('Erro ao buscar tema da TV:', err);
-                return res.status(500).json({ error: 'Erro ao buscar tema' });
-            }
-            if (!row) {
-                return res.status(404).json({ error: 'TV não encontrada' });
-            }
-            res.json(row);
-        }
-    );
-});
-
-// 9. PUT /:id/config - Update player config
-router.put('/:id/config', (req, res) => {
-    const { noticias_frequencia, clima_frequencia, noticias_duracao, clima_duracao } = req.body;
-    const { id } = req.params;
-    
-    let updates = [];
-    let params = [];
-    
-    if (noticias_frequencia !== undefined) { updates.push('noticias_frequencia = ?'); params.push(noticias_frequencia); }
-    if (clima_frequencia !== undefined) { updates.push('clima_frequencia = ?'); params.push(clima_frequencia); }
-    if (noticias_duracao !== undefined) { updates.push('noticias_duracao = ?'); params.push(noticias_duracao); }
-    if (clima_duracao !== undefined) { updates.push('clima_duracao = ?'); params.push(clima_duracao); }
-    
     if (updates.length === 0) {
-        return res.status(400).json({ error: 'Nenhum campo para atualizar' });
+      return res.status(400).json({ erro: 'Nenhum campo para atualizar' });
     }
-    
+
     params.push(id);
-    const sql = `UPDATE tvs SET ${updates.join(', ')} WHERE id = ?`;
-    
-    db.run(sql, params, function(err) {
-        if (err) {
-            console.error('Erro ao atualizar configuração da TV:', err);
-            return res.status(500).json({ error: 'Erro ao atualizar configuração' });
-        }
-        if (this.changes === 0) {
-            return res.status(404).json({ error: 'TV não encontrada' });
-        }
-        res.json({ message: 'Configurações atualizadas com sucesso' });
-    });
+    await db.runAsync(`UPDATE tvs SET ${updates.join(', ')} WHERE id = ?`, params);
+    registrarAuditoria(db, req, 'atualizar_config_tv', 'tv', id);
+    res.json({ sucesso: true, message: 'Configurações atualizadas com sucesso' });
+  } catch (err) {
+    console.error('Erro ao atualizar configuração da TV:', err);
+    res.status(500).json({ erro: 'Erro ao atualizar configuração' });
+  }
 });
 
-// 10. GET /:id/config - Get player config
-router.get('/:id/config', (req, res) => {
-    const { id } = req.params;
-    
-    db.get(
-        `SELECT noticias_frequencia, clima_frequencia, noticias_duracao, clima_duracao FROM tvs WHERE id = ?`,
-        [id],
-        (err, row) => {
-            if (err) {
-                console.error('Erro ao buscar configuração da TV:', err);
-                return res.status(500).json({ error: 'Erro ao buscar configuração' });
-            }
-            if (!row) {
-                return res.status(404).json({ error: 'TV não encontrada' });
-            }
-            res.json(row);
-        }
-    );
+// GET /:id/config
+router.get('/:id/config', autenticar, async (req, res) => {
+  try {
+    const tv = await db.getAsync('SELECT * FROM tvs WHERE id = ?', [req.params.id]);
+    if (!tv) return res.status(404).json({ erro: 'TV não encontrada' });
+    if (!podeAcessarEmpresa(req, tv.empresa_id)) {
+      return res.status(403).json({ erro: 'Sem permissão' });
+    }
+    res.json({
+      noticias_frequencia: tv.noticias_frequencia,
+      clima_frequencia: tv.clima_frequencia,
+      noticias_duracao: tv.noticias_duracao,
+      clima_duracao: tv.clima_duracao,
+      orientacao: tv.orientacao,
+      resolucao: tv.resolucao,
+      modo_exibicao: tv.modo_exibicao,
+      rotacao: tv.rotacao,
+      timezone: tv.timezone,
+      heartbeat_interval: tv.heartbeat_interval,
+      sync_interval: tv.sync_interval,
+      perfil_video: tv.perfil_video,
+      exibir_noticias: Boolean(tv.exibir_noticias),
+      exibir_clima: Boolean(tv.exibir_clima),
+      exibir_relogio: Boolean(tv.exibir_relogio),
+      ticker_texto: tv.ticker_texto || '',
+      tela_contingencia_texto: tv.tela_contingencia_texto || '',
+      tema_cor: tv.tema_cor || '#2563eb',
+      tema_texto: tv.tema_texto || '',
+      logo: tv.logo || '',
+      volume: tv.volume || 0,
+    });
+  } catch (err) {
+    res.status(500).json({ erro: 'Erro ao buscar configuração' });
+  }
 });
+
+// PUT /:id/tema e GET /:id/tema (compatibilidade)
+router.put('/:id/tema', autenticar, async (req, res) => {
+  try {
+    const tv = await db.getAsync('SELECT empresa_id FROM tvs WHERE id = ?', [req.params.id]);
+    if (!tv) return res.status(404).json({ erro: 'TV não encontrada' });
+    if (!podeAcessarEmpresa(req, tv.empresa_id)) return res.status(403).json({ erro: 'Sem permissão' });
+    const { tema_cor, tema_texto, logo } = req.body || {};
+    await db.runAsync('UPDATE tvs SET tema_cor = ?, tema_texto = ?, logo = ? WHERE id = ?', [
+      tema_cor || null,
+      tema_texto || null,
+      logo || null,
+      req.params.id,
+    ]);
+    res.json({ sucesso: true, message: 'Tema atualizado com sucesso' });
+  } catch (err) {
+    res.status(500).json({ erro: 'Erro ao atualizar tema' });
+  }
+});
+
+router.get('/:id/tema', autenticar, async (req, res) => {
+  try {
+    const tv = await db.getAsync('SELECT empresa_id, tema_cor, tema_texto, logo FROM tvs WHERE id = ?', [req.params.id]);
+    if (!tv) return res.status(404).json({ erro: 'TV não encontrada' });
+    if (!podeAcessarEmpresa(req, tv.empresa_id)) return res.status(403).json({ erro: 'Sem permissão' });
+    res.json({ tema_cor: tv.tema_cor, tema_texto: tv.tema_texto, logo: tv.logo });
+  } catch (err) {
+    res.status(500).json({ erro: 'Erro ao buscar tema' });
+  }
+});
+
+/* =========================
+   SEGURANÇA DO DISPOSITIVO: REVOGAR / REGENERAR TOKEN
+========================= */
+router.post('/:id/revogar-token', autenticar, async (req, res) => {
+  try {
+    const tv = await db.getAsync('SELECT * FROM tvs WHERE id = ?', [req.params.id]);
+    if (!tv) return res.status(404).json({ erro: 'TV não encontrada' });
+    if (!podeAcessarEmpresa(req, tv.empresa_id)) return res.status(403).json({ erro: 'Sem permissão' });
+
+    await db.runAsync("UPDATE tvs SET token_revogado = 1, status_player = 'aguardando' WHERE id = ?", [tv.id]);
+    registrarAuditoria(db, req, 'revogar_token_tv', 'tv', tv.id);
+    res.json({ sucesso: true, mensagem: 'Token do dispositivo revogado. A tela será desconectada.' });
+  } catch (err) {
+    res.status(500).json({ erro: 'Erro ao revogar token' });
+  }
+});
+
+router.post('/:id/regenerar-token', autenticar, async (req, res) => {
+  try {
+    const tv = await db.getAsync('SELECT * FROM tvs WHERE id = ?', [req.params.id]);
+    if (!tv) return res.status(404).json({ erro: 'TV não encontrada' });
+    if (!podeAcessarEmpresa(req, tv.empresa_id)) return res.status(403).json({ erro: 'Sem permissão' });
+
+    const novoToken = gerarDeviceToken();
+    const novoPin = await gerarPinUnico();
+    await db.runAsync(
+      'UPDATE tvs SET device_token = ?, token_revogado = 0, pin = ? WHERE id = ?',
+      [novoToken, novoPin, tv.id]
+    );
+    registrarAuditoria(db, req, 'regenerar_token_tv', 'tv', tv.id);
+    res.json({ sucesso: true, device_token: novoToken, pin: novoPin });
+  } catch (err) {
+    res.status(500).json({ erro: 'Erro ao regenerar token' });
+  }
+});
+
+/* =========================
+   COMANDOS REMOTOS PARA TELAS
+========================= */
+router.post('/:id/comando', autenticar, async (req, res) => {
+  const { tipo, payload } = req.body || {};
+  if (!tipo || !COMANDOS_PERMITIDOS.has(tipo)) {
+    return res.status(400).json({
+      erro: 'Tipo de comando inválido',
+      permitidos: Array.from(COMANDOS_PERMITIDOS),
+    });
+  }
+
+  try {
+    const tv = await db.getAsync('SELECT * FROM tvs WHERE id = ?', [req.params.id]);
+    if (!tv) return res.status(404).json({ erro: 'TV não encontrada' });
+    if (!podeAcessarEmpresa(req, tv.empresa_id)) return res.status(403).json({ erro: 'Sem permissão' });
+
+    // Se comando alterar orientação ou volume, também persiste na config da TV
+    if (tipo === 'alterar_orientacao' && payload) {
+      if (payload.orientacao) await db.runAsync('UPDATE tvs SET orientacao = ? WHERE id = ?', [payload.orientacao, tv.id]);
+      if (payload.rotacao !== undefined) await db.runAsync('UPDATE tvs SET rotacao = ? WHERE id = ?', [Number(payload.rotacao) || 0, tv.id]);
+    }
+    if (tipo === 'alterar_volume' && payload && payload.volume !== undefined) {
+      const vol = Math.max(0, Math.min(100, Number(payload.volume) || 0));
+      await db.runAsync('UPDATE tvs SET volume = ? WHERE id = ?', [vol, tv.id]);
+    }
+
+    const cmdId = uuidv4();
+    await db.runAsync(
+      `INSERT INTO comandos_tv (id, tv_id, tipo, payload_json, status, criado_por, criado_em)
+       VALUES (?, ?, ?, ?, 'pendente', ?, ?)`,
+      [cmdId, tv.id, tipo, payload ? JSON.stringify(payload) : null, req.usuario.id, Date.now()]
+    );
+
+    registrarAuditoria(db, req, 'enviar_comando_tv', 'tv', tv.id, { tipo, cmdId });
+    res.status(201).json({ sucesso: true, id: cmdId, tipo, status: 'pendente' });
+  } catch (err) {
+    console.error('Erro enviar comando:', err);
+    res.status(500).json({ erro: 'Erro ao enfileirar comando' });
+  }
+});
+
+router.get('/:id/comandos', autenticar, async (req, res) => {
+  try {
+    const tv = await db.getAsync('SELECT empresa_id FROM tvs WHERE id = ?', [req.params.id]);
+    if (!tv) return res.status(404).json({ erro: 'TV não encontrada' });
+    if (!podeAcessarEmpresa(req, tv.empresa_id)) return res.status(403).json({ erro: 'Sem permissão' });
+
+    const rows = await db.allAsync(
+      'SELECT * FROM comandos_tv WHERE tv_id = ? ORDER BY criado_em DESC LIMIT 30',
+      [req.params.id]
+    );
+    res.json(
+      rows.map((r) => ({
+        ...r,
+        payload: r.payload_json ? safeJsonParse(r.payload_json) : null,
+        resultado: r.resultado_json ? safeJsonParse(r.resultado_json) : null,
+      }))
+    );
+  } catch (err) {
+    res.status(500).json({ erro: 'Erro ao listar comandos' });
+  }
+});
+
+function safeJsonParse(str) {
+  try {
+    return JSON.parse(str);
+  } catch {
+    return null;
+  }
+}
 
 module.exports = router;
