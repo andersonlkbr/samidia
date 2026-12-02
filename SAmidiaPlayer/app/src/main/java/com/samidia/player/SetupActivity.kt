@@ -99,7 +99,7 @@ class SetupActivity : AppCompatActivity() {
 
                 val body = JSONObject().apply {
                     put("versao_android", "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
-                    put("versao_player", "3.2.7-android-${BuildConfig.PLAYER_TIER}")
+                    put("versao_player", "3.2.8-android-${BuildConfig.PLAYER_TIER}")
                     put("navegador", "Android Native (${Build.MODEL})")
                 }
                 OutputStreamWriter(conn.outputStream).use { it.write(body.toString()) }

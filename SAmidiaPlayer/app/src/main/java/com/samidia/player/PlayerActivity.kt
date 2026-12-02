@@ -6,23 +6,28 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.SurfaceTexture
 import android.media.AudioManager
+import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.Surface
+import android.view.TextureView
 import android.view.View
 import android.view.WindowManager
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
-import android.widget.VideoView
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import org.json.JSONArray
@@ -38,7 +43,11 @@ import kotlin.concurrent.thread
 
 class PlayerActivity : AppCompatActivity() {
 
-    private lateinit var videoView: VideoView
+    private lateinit var rootContainer: FrameLayout
+    private lateinit var stageContainer: FrameLayout
+    private lateinit var videoTexture: TextureView
+    private var mediaPlayer: MediaPlayer? = null
+    private var videoSurface: Surface? = null
     private lateinit var imageView: ImageView
     private lateinit var textContainer: LinearLayout
     private lateinit var textTitle: TextView
@@ -112,7 +121,9 @@ class PlayerActivity : AppCompatActivity() {
         hideSystemUI()
 
         cacheManager = MediaCacheManager(this)
-        videoView = findViewById(R.id.nativeVideoView)
+        rootContainer = findViewById(R.id.rootContainer)
+        stageContainer = findViewById(R.id.stageContainer)
+        videoTexture = findViewById(R.id.nativeVideoTexture)
         imageView = findViewById(R.id.nativeImageView)
         textContainer = findViewById(R.id.nativeTextContainer)
         textTitle = findViewById(R.id.nativeTextTitle)
@@ -121,6 +132,12 @@ class PlayerActivity : AppCompatActivity() {
         footerBar = findViewById(R.id.footerBar)
         tvClock = findViewById(R.id.tvClock)
         tvWeather = findViewById(R.id.tvWeather)
+
+        rootContainer.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
+            if ((r - l) != (or - ol) || (b - t) != (ob - ot)) {
+                applyStageRotation()
+            }
+        }
 
         webView.settings.apply {
             javaScriptEnabled = true
@@ -265,7 +282,13 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun applyConfig() {
         val orient = activeConfig.optString("orientacao", "horizontal")
-        requestedOrientation = if (orient == "vertical") {
+        val rot = activeConfig.optInt("rotacao", 0)
+
+        // Quando há rotação por software (90°/180°/270°), mantém landscape físico e gira o palco via software
+        // (funciona em 100% das TV Boxes / MediaBoxes HDMI que ignoram SCREEN_ORIENTATION_PORTRAIT)
+        requestedOrientation = if (rot == 90 || rot == 180 || rot == 270) {
+            ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        } else if (orient == "vertical") {
             ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         } else {
             ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
@@ -282,16 +305,63 @@ class PlayerActivity : AppCompatActivity() {
             "center" -> ImageView.ScaleType.CENTER_INSIDE
             else -> ImageView.ScaleType.CENTER_CROP
         }
+
+        rootContainer.post { applyStageRotation() }
+    }
+
+    private fun applyStageRotation() {
+        val rootW = rootContainer.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+        val rootH = rootContainer.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
+        if (rootW <= 0 || rootH <= 0) return
+
+        val orient = activeConfig.optString("orientacao", "horizontal")
+        val cfgRot = activeConfig.optInt("rotacao", 0)
+        // Se configurado como vertical e a TV Box manteve HDMI em paisagem (rootW > rootH), aplica 90° automático
+        val effectiveRot = when {
+            cfgRot == 90 || cfgRot == 180 || cfgRot == 270 -> cfgRot
+            orient == "vertical" && rootW > rootH -> 90
+            else -> 0
+        }
+
+        val overscanPct = activeConfig.optInt("margem_overscan", 0).coerceIn(0, 12)
+        val safeW = (rootW * (100 - overscanPct * 2) / 100f).toInt().coerceAtLeast(100)
+        val safeH = (rootH * (100 - overscanPct * 2) / 100f).toInt().coerceAtLeast(100)
+
+        val swapped = (effectiveRot == 90 || effectiveRot == 270)
+        val targetW = if (swapped) safeH else safeW
+        val targetH = if (swapped) safeW else safeH
+
+        val lp = (stageContainer.layoutParams as? FrameLayout.LayoutParams)
+            ?: FrameLayout.LayoutParams(targetW, targetH, Gravity.CENTER)
+        lp.width = targetW
+        lp.height = targetH
+        lp.gravity = Gravity.CENTER
+        stageContainer.layoutParams = lp
+        stageContainer.pivotX = targetW / 2f
+        stageContainer.pivotY = targetH / 2f
+        stageContainer.rotation = effectiveRot.toFloat()
+    }
+
+    private fun releaseVideoPlayer() {
+        try {
+            mediaPlayer?.setOnPreparedListener(null)
+            mediaPlayer?.setOnCompletionListener(null)
+            mediaPlayer?.setOnErrorListener(null)
+            mediaPlayer?.stop()
+        } catch (_: Exception) {}
+        try { mediaPlayer?.release() } catch (_: Exception) {}
+        mediaPlayer = null
+        try { videoSurface?.release() } catch (_: Exception) {}
+        videoSurface = null
+        videoTexture.surfaceTextureListener = null
+        videoTexture.visibility = View.GONE
     }
 
     private fun clearActiveViews() {
         watchdogRunnable?.let { handler.removeCallbacks(it) }
         watchdogRunnable = null
 
-        try {
-            if (videoView.isPlaying) videoView.stopPlayback()
-        } catch (_: Exception) {}
-        videoView.visibility = View.GONE
+        releaseVideoPlayer()
 
         imageView.setImageDrawable(null)
         currentBitmap?.let { if (!it.isRecycled) it.recycle() }
@@ -427,18 +497,45 @@ class PlayerActivity : AppCompatActivity() {
                 val fullUrl = resolveFullUrl(rawUrl)
                 val localFile = cacheManager.getLocalFileForUrl(fullUrl)
                 val uri = if (localFile.exists()) Uri.fromFile(localFile) else Uri.parse(fullUrl)
-                videoView.visibility = View.VISIBLE
-                videoView.setOnPreparedListener { mp ->
-                    val vol = activeConfig.optInt("volume", 0).coerceIn(0, 100) / 100f
-                    mp.setVolume(vol, vol)
-                    mp.start()
+                videoTexture.visibility = View.VISIBLE
+
+                fun startMediaOnSurface(st: SurfaceTexture) {
+                    try {
+                        val surf = Surface(st)
+                        videoSurface = surf
+                        val mp = MediaPlayer()
+                        mediaPlayer = mp
+                        mp.setDataSource(this@PlayerActivity, uri)
+                        mp.setSurface(surf)
+                        mp.setOnPreparedListener { player ->
+                            val vol = activeConfig.optInt("volume", 0).coerceIn(0, 100) / 100f
+                            player.setVolume(vol, vol)
+                            player.start()
+                        }
+                        mp.setOnCompletionListener { reportEnd(true) }
+                        mp.setOnErrorListener { _, what, extra ->
+                            reportEnd(false, "Erro MediaPlayer ($what/$extra)")
+                            true
+                        }
+                        mp.prepareAsync()
+                    } catch (e: Exception) {
+                        reportEnd(false, "Erro ao iniciar vídeo: ${e.message}")
+                    }
                 }
-                videoView.setOnCompletionListener { reportEnd(true) }
-                videoView.setOnErrorListener { _, what, extra ->
-                    reportEnd(false, "Erro VideoView ($what/$extra)")
-                    true
+
+                if (videoTexture.isAvailable && videoTexture.surfaceTexture != null) {
+                    startMediaOnSurface(videoTexture.surfaceTexture!!)
+                } else {
+                    videoTexture.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                        override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
+                            videoTexture.surfaceTextureListener = null
+                            startMediaOnSurface(st)
+                        }
+                        override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {}
+                        override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean = true
+                        override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
+                    }
                 }
-                videoView.setVideoURI(uri)
                 armWatchdog((durSec + 15) * 1000L) { reportEnd(true) }
             }
             else -> reportEnd(false, "Tipo não suportado: $tipo")
@@ -518,8 +615,8 @@ class PlayerActivity : AppCompatActivity() {
                 val body = JSONObject().apply {
                     put("status_player", statusPlayer)
                     put("versao_android", "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
-                    put("versao_player", "3.2.7-android-${BuildConfig.PLAYER_TIER}")
-                    put("navegador", "Native VideoView (${Build.MODEL})")
+                    put("versao_player", "3.2.8-android-${BuildConfig.PLAYER_TIER}")
+                    put("navegador", "Native TextureView (${Build.MODEL})")
                     put("resolucao", "${resources.displayMetrics.widthPixels}x${resources.displayMetrics.heightPixels}")
                     put("armazenamento_livre", cacheManager.getAvailableBytes())
                     put("armazenamento_total", cacheManager.getTotalBytes())
@@ -618,7 +715,8 @@ class PlayerActivity : AppCompatActivity() {
             }
             "alterar_orientacao" -> {
                 if (payload != null) {
-                    activeConfig.put("orientacao", payload.optString("orientacao", "horizontal"))
+                    if (payload.has("orientacao")) activeConfig.put("orientacao", payload.optString("orientacao", "horizontal"))
+                    if (payload.has("rotacao")) activeConfig.put("rotacao", payload.optInt("rotacao", 0))
                     runOnUiThread { applyConfig() }
                 }
                 ackCommand(id, "executado")

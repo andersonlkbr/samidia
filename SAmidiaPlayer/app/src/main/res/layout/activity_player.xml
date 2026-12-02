@@ -6,88 +6,98 @@
     android:background="#000000"
     android:keepScreenOn="true">
 
-    <!-- Reprodutor nativo de vídeo (aceleração por hardware, zero dependência de WebView) -->
-    <VideoView
-        android:id="@+id/nativeVideoView"
+    <!-- Palco rotacionável por software (suporta 0°, 90°, 180°, 270° em TV Boxes HDMI) -->
+    <FrameLayout
+        android:id="@+id/stageContainer"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:layout_gravity="center"
-        android:visibility="gone" />
+        android:background="#000000">
 
-    <!-- Reprodutor nativo de imagem -->
-    <ImageView
-        android:id="@+id/nativeImageView"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:scaleType="centerCrop"
-        android:visibility="gone"
-        android:contentDescription="Mídia" />
+        <!-- TextureView permite rotação 90°/270° de vídeo com aceleração por hardware -->
+        <TextureView
+            android:id="@+id/nativeVideoTexture"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:layout_gravity="center"
+            android:visibility="gone" />
 
-    <!-- Slide nativo de Texto / Comunicado / Contingência -->
-    <LinearLayout
-        android:id="@+id/nativeTextContainer"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:background="#0f172a"
-        android:gravity="center"
-        android:orientation="vertical"
-        android:padding="40dp"
-        android:visibility="gone">
+        <!-- Reprodutor nativo de imagem -->
+        <ImageView
+            android:id="@+id/nativeImageView"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:scaleType="centerCrop"
+            android:visibility="gone"
+            android:contentDescription="Mídia" />
 
-        <TextView
-            android:id="@+id/nativeTextTitle"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:textColor="#60a5fa"
-            android:textSize="36sp"
-            android:textStyle="bold"
-            android:gravity="center" />
+        <!-- Slide nativo de Texto / Comunicado / Contingência -->
+        <LinearLayout
+            android:id="@+id/nativeTextContainer"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="#0f172a"
+            android:gravity="center"
+            android:orientation="vertical"
+            android:padding="40dp"
+            android:visibility="gone">
 
-        <TextView
-            android:id="@+id/nativeTextBody"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:textColor="#f8fafc"
-            android:textSize="24sp"
-            android:gravity="center" />
-    </LinearLayout>
+            <TextView
+                android:id="@+id/nativeTextTitle"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:textColor="#60a5fa"
+                android:textSize="36sp"
+                android:textStyle="bold"
+                android:gravity="center" />
 
-    <!-- WebView usado apenas para slides HTML compatíveis -->
-    <WebView
-        android:id="@+id/webView"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:visibility="gone" />
+            <TextView
+                android:id="@+id/nativeTextBody"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:textColor="#f8fafc"
+                android:textSize="24sp"
+                android:gravity="center" />
+        </LinearLayout>
 
-    <!-- Rodapé (Relógio + Clima + Ticker) -->
-    <LinearLayout
-        android:id="@+id/footerBar"
-        android:layout_width="match_parent"
-        android:layout_height="44dp"
-        android:layout_gravity="bottom"
-        android:background="#E60F172A"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingLeft="20dp"
-        android:paddingRight="20dp">
+        <!-- WebView usado para telas dinâmicas e slides HTML -->
+        <WebView
+            android:id="@+id/webView"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:visibility="gone" />
 
-        <TextView
-            android:id="@+id/tvClock"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:textColor="#e2e8f0"
-            android:textSize="15sp"
-            android:textStyle="bold" />
+        <!-- Rodapé (Relógio + Clima) -->
+        <LinearLayout
+            android:id="@+id/footerBar"
+            android:layout_width="match_parent"
+            android:layout_height="44dp"
+            android:layout_gravity="bottom"
+            android:background="#E60F172A"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingLeft="20dp"
+            android:paddingRight="20dp">
 
-        <TextView
-            android:id="@+id/tvWeather"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:textColor="#93c5fd"
-            android:textSize="15sp"
-            android:textStyle="bold" />
-    </LinearLayout>
+            <TextView
+                android:id="@+id/tvClock"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:textColor="#e2e8f0"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tvWeather"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:textColor="#93c5fd"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+    </FrameLayout>
 
 </FrameLayout>
