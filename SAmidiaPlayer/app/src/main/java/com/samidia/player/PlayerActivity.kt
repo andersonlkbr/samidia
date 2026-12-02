@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.graphics.SurfaceTexture
 import android.media.AudioManager
 import android.media.MediaPlayer
@@ -77,6 +78,13 @@ class PlayerActivity : AppCompatActivity() {
     private var lastError: String? = null
     private var consecutiveFailures = 0
 
+    private var latestClima: JSONObject? = null
+    private var latestNoticias = JSONArray()
+    private var newsCursor = 0
+    private var adsPlayedSinceWidget = 0
+    @Volatile private var cachedPlayerCss: String = ""
+    @Volatile private var cachedDynamicJs: String = ""
+
     private var tapCount = 0
     private var lastTapTime = 0L
     private var dpadOkCount = 0
@@ -106,6 +114,7 @@ class PlayerActivity : AppCompatActivity() {
     private val weatherRunnable = object : Runnable {
         override fun run() {
             fetchWeather()
+            fetchNoticias()
             handler.postDelayed(this, 10 * 60 * 1000L)
         }
     }
@@ -139,10 +148,12 @@ class PlayerActivity : AppCompatActivity() {
             }
         }
 
+        webView.setBackgroundColor(Color.BLACK)
         webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
             cacheMode = WebSettings.LOAD_DEFAULT
+            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
         }
         webView.webViewClient = WebViewClient()
 
@@ -188,6 +199,7 @@ class PlayerActivity : AppCompatActivity() {
         }
 
         handler.post(clockRunnable)
+        prefetchWebAssets()
         handler.post(weatherRunnable)
         handler.post(heartbeatRunnable)
         syncPlaylistFromServer(cached == null)
@@ -269,6 +281,7 @@ class PlayerActivity : AppCompatActivity() {
                     lastError = null
                     applyConfig()
                     fetchWeather()
+                    fetchNoticias()
                     if (wasEmpty || forceRestart) {
                         currentIndex = 0
                         playNext()
@@ -296,7 +309,17 @@ class PlayerActivity : AppCompatActivity() {
 
         val showClock = activeConfig.optBoolean("exibir_relogio", true)
         val showWeather = activeConfig.optBoolean("exibir_clima", true)
-        footerBar.visibility = if (!showClock && !showWeather) View.GONE else View.VISIBLE
+        val hasFooter = showClock || showWeather
+        footerBar.visibility = if (hasFooter) View.VISIBLE else View.GONE
+
+        // Evita que WebView (Telas Dinâmicas, Clima, Notícias) fique atrás do rodapé
+        val footerPx = if (hasFooter) (44 * resources.displayMetrics.density).toInt() else 0
+        (webView.layoutParams as? FrameLayout.LayoutParams)?.let { wlp ->
+            if (wlp.bottomMargin != footerPx) {
+                wlp.bottomMargin = footerPx
+                webView.layoutParams = wlp
+            }
+        }
 
         val fit = activeConfig.optString("modo_exibicao", "cover")
         imageView.scaleType = when (fit) {
@@ -387,6 +410,31 @@ class PlayerActivity : AppCompatActivity() {
             return
         }
 
+        // Intercalação de Notícias (G1/UOL/Terra) e Clima Broadcast igual ao Player Web
+        val showNews = activeConfig.optBoolean("exibir_noticias", true)
+        val showWeather = activeConfig.optBoolean("exibir_clima", true)
+        val nFreq = activeConfig.optInt("noticias_frequencia", 2)
+        val cFreq = activeConfig.optInt("clima_frequencia", 4)
+
+        if (showNews && nFreq > 0 && adsPlayedSinceWidget == nFreq && latestNoticias.length() > 0) {
+            adsPlayedSinceWidget++
+            if (!showWeather || cFreq <= 0 || adsPlayedSinceWidget > maxOf(nFreq, cFreq)) {
+                adsPlayedSinceWidget = 0
+            }
+            renderNoticia()
+            return
+        }
+
+        if (showWeather && cFreq > 0 && adsPlayedSinceWidget >= cFreq && latestClima != null) {
+            adsPlayedSinceWidget = 0
+            renderClima()
+            return
+        }
+
+        if (adsPlayedSinceWidget > maxOf(nFreq, cFreq) && (nFreq > 0 || cFreq > 0)) {
+            adsPlayedSinceWidget = 0
+        }
+
         val aleatorio = activeConfig.optBoolean("aleatorio", false)
         val idx = if (aleatorio && activePlaylist.length() > 1) {
             (0 until activePlaylist.length()).random()
@@ -395,6 +443,8 @@ class PlayerActivity : AppCompatActivity() {
             currentIndex = (i + 1) % activePlaylist.length()
             i
         }
+
+        adsPlayedSinceWidget++
 
         val item = activePlaylist.getJSONObject(idx)
         val id = item.optString("id", "")
@@ -456,22 +506,31 @@ class PlayerActivity : AppCompatActivity() {
                     reportEnd(false, "Dados de tela dinâmica ausentes")
                     return
                 }
+                val cssBlock = if (cachedPlayerCss.isNotEmpty()) "<style>$cachedPlayerCss</style>" else "<link rel=\"stylesheet\" href=\"$serverUrl/player.css?v=3.2.6\"/>"
+                val jsBlock = if (cachedDynamicJs.isNotEmpty()) "<script>$cachedDynamicJs</script>" else "<script src=\"$serverUrl/dynamic-renderer.js?v=3.2.0\"></script>"
+                val ctxJson = JSONObject().apply {
+                    if (latestClima != null) put("clima", latestClima)
+                    put("config", activeConfig)
+                }.toString()
                 val dynHtml = """
                     <!DOCTYPE html><html><head><meta charset="UTF-8"/>
-                    <link rel="stylesheet" href="$serverUrl/player.css?v=3.2.6"/>
-                    <script src="$serverUrl/dynamic-renderer.js?v=3.2.0"></script>
+                    <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no"/>
+                    $cssBlock
+                    $jsBlock
                     </head><body style="margin:0;background:#000;overflow:hidden;">
                     <div id="root" style="position:fixed;top:0;left:0;right:0;bottom:0;"></div>
                     <script>
                     window.onload = function(){
                       if (window.SAmidiaDynamicRenderer) {
-                        window.SAmidiaDynamicRenderer.renderInto(document.getElementById('root'), ${dynObj.toString()}, {});
+                        window.SAmidiaDynamicRenderer.renderInto(document.getElementById('root'), ${dynObj.toString()}, $ctxJson);
                       }
                     };
                     </script></body></html>
                 """.trimIndent()
+                webView.alpha = 0f
                 webView.visibility = View.VISIBLE
                 webView.loadDataWithBaseURL(serverUrl, dynHtml, "text/html", "UTF-8", null)
+                webView.animate().alpha(1f).setDuration(450L).start()
                 armWatchdog(durSec * 1000L) { reportEnd(true) }
             }
             "imagem" -> {
@@ -577,6 +636,58 @@ class PlayerActivity : AppCompatActivity() {
         tvClock.text = txt.replaceFirstChar { it.uppercase() }
     }
 
+    private fun escapeHtml(raw: String?): String {
+        if (raw.isNullOrEmpty()) return ""
+        return raw
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace("\"", "&quot;")
+            .replace("'", "&#39;")
+    }
+
+    private fun prefetchWebAssets() {
+        thread {
+            try {
+                val cssConn = URL("$serverUrl/player.css?v=3.2.6").openConnection() as HttpURLConnection
+                cssConn.connectTimeout = 8000
+                cssConn.readTimeout = 8000
+                if (cssConn.responseCode == 200) {
+                    cachedPlayerCss = cssConn.inputStream.bufferedReader().use { it.readText() }
+                }
+            } catch (_: Exception) {}
+            try {
+                val jsConn = URL("$serverUrl/dynamic-renderer.js?v=3.2.0").openConnection() as HttpURLConnection
+                jsConn.connectTimeout = 8000
+                jsConn.readTimeout = 8000
+                if (jsConn.responseCode == 200) {
+                    cachedDynamicJs = jsConn.inputStream.bufferedReader().use { it.readText() }
+                }
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun fetchNoticias() {
+        if (!activeConfig.optBoolean("exibir_noticias", true)) return
+        thread {
+            try {
+                val conn = URL("$serverUrl/api/noticias/$tvId").openConnection() as HttpURLConnection
+                conn.connectTimeout = 10000
+                conn.readTimeout = 10000
+                if (conn.responseCode == 200) {
+                    val body = conn.inputStream.bufferedReader().use { it.readText() }
+                    val arr = JSONArray(body)
+                    if (arr.length() > 0) {
+                        runOnUiThread {
+                            latestNoticias = arr
+                            if (newsCursor >= arr.length()) newsCursor = 0
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+    }
+
     private fun fetchWeather() {
         if (!activeConfig.optBoolean("exibir_clima", true)) {
             tvWeather.text = ""
@@ -585,20 +696,243 @@ class PlayerActivity : AppCompatActivity() {
         thread {
             try {
                 val conn = URL("$serverUrl/api/clima/$tvId").openConnection() as HttpURLConnection
-                conn.connectTimeout = 8000
-                conn.readTimeout = 8000
+                conn.connectTimeout = 10000
+                conn.readTimeout = 10000
                 if (conn.responseCode == 200) {
                     val c = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
                     val cidade = c.optString("cidade", "")
                     val uf = c.optString("estado", "")
                     if (cidade.isNotEmpty()) {
                         val temp = c.optInt("temperatura")
+                        val umid = if (!c.isNull("umidade")) c.optInt("umidade", -1) else -1
                         val local = if (uf.isNotEmpty()) "$cidade/$uf" else cidade
-                        runOnUiThread { tvWeather.text = "$local ${temp}°C" }
+                        val extra = if (umid >= 0) " • 💧 $umid%" else ""
+                        runOnUiThread {
+                            latestClima = c
+                            tvWeather.text = "$local ${temp}°C$extra"
+                        }
                     }
                 }
             } catch (_: Exception) {}
         }
+    }
+
+    private fun renderNoticia() {
+        if (latestNoticias.length() == 0) {
+            playNext()
+            return
+        }
+        val n = latestNoticias.getJSONObject(newsCursor % latestNoticias.length())
+        newsCursor = (newsCursor + 1) % latestNoticias.length()
+
+        val titulo = n.optString("titulo", "")
+        val resumo = n.optString("resumo", "")
+        val fonte = n.optString("fonte", "Últimas Notícias")
+        val regiaoLbl = n.optString("regiao_label", "")
+        val badge = if (regiaoLbl.isNotEmpty() && !fonte.lowercase(Locale.ROOT).contains(regiaoLbl.lowercase(Locale.ROOT))) {
+            "$fonte • $regiaoLbl"
+        } else {
+            fonte
+        }
+        val imagem = n.optString("imagem", "")
+        val hasPhoto = imagem.startsWith("http") && !imagem.contains("fallback.jpg")
+
+        currentMediaName = "Notícia: $titulo"
+        statusPlayer = "reproduzindo"
+
+        val html = """
+            <!DOCTYPE html><html><head><meta charset="UTF-8"/>
+            <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no"/>
+            <style>
+              * { margin:0; padding:0; box-sizing:border-box; }
+              html, body { width:100%; height:100%; overflow:hidden; background:#0b1220; font-family:Roboto,Arial,sans-serif; color:#fff; }
+              .wrap { position:fixed; top:0; left:0; right:0; bottom:0; background:linear-gradient(135deg,#0f172a 0%,#1e293b 55%,#0c4a6e 100%); }
+              .photo { position:absolute; top:0; left:0; width:100%; height:100%; object-fit:cover; opacity:0.9; }
+              .overlay { position:absolute; left:0; right:0; bottom:0; padding:18px 24px 20px 24px; background:rgba(2,6,23,0.86); border-top:3px solid #dc2626; }
+              .badge { display:inline-block; background:#dc2626; color:#fff; font-size:12px; font-weight:700; text-transform:uppercase; letter-spacing:0.8px; padding:4px 10px; border-radius:4px; margin-bottom:8px; }
+              .title { font-size:24px; font-weight:700; line-height:1.22; color:#fff; margin-bottom:6px; }
+              .resumo { font-size:14px; color:#cbd5e1; line-height:1.32; }
+            </style>
+            </head><body>
+            <div class="wrap">
+              ${if (hasPhoto) "<img class=\"photo\" src=\"${escapeHtml(imagem)}\" alt=\"\"/>" else ""}
+              <div class="overlay">
+                <div class="badge">${escapeHtml(badge)}</div>
+                <div class="title">${escapeHtml(titulo)}</div>
+                ${if (resumo.isNotEmpty()) "<div class=\"resumo\">${escapeHtml(resumo)}</div>" else ""}
+              </div>
+            </div>
+            </body></html>
+        """.trimIndent()
+
+        webView.alpha = 0f
+        webView.visibility = View.VISIBLE
+        webView.loadDataWithBaseURL(serverUrl, html, "text/html", "UTF-8", null)
+        webView.animate().alpha(1f).setDuration(450L).start()
+
+        val durSec = activeConfig.optInt("noticias_duracao", 10).coerceAtLeast(5)
+        armWatchdog(durSec * 1000L) { playNext() }
+    }
+
+    private fun getClimaSvg(cond: String, size: Int, isDay: Int): String {
+        val d = cond.lowercase(Locale.ROOT)
+        return when {
+            d.contains("thunder") || d.contains("tempest") ->
+                "<svg width=\"$size\" height=\"$size\" viewBox=\"0 0 64 64\"><path d=\"M18 42h29a10 10 0 0 0 2-19.8A15 15 0 0 0 20 18a11 11 0 0 0-2 24z\" fill=\"#94a3b8\"/><polygon points=\"34,36 26,50 32,50 28,60 40,45 34,45\" fill=\"#fbbf24\"/></svg>"
+            d.contains("rain") || d.contains("chuva") || d.contains("garoa") ->
+                "<svg width=\"$size\" height=\"$size\" viewBox=\"0 0 64 64\"><path d=\"M18 39h29a10 10 0 0 0 2-19.8A15 15 0 0 0 20 15a11 11 0 0 0-2 24z\" fill=\"#cbd5e1\"/><line x1=\"23\" y1=\"45\" x2=\"20\" y2=\"55\" stroke=\"#38bdf8\" stroke-width=\"3\" stroke-linecap=\"round\"/><line x1=\"33\" y1=\"45\" x2=\"30\" y2=\"55\" stroke=\"#38bdf8\" stroke-width=\"3\" stroke-linecap=\"round\"/><line x1=\"43\" y1=\"45\" x2=\"40\" y2=\"55\" stroke=\"#38bdf8\" stroke-width=\"3\" stroke-linecap=\"round\"/></svg>"
+            d.contains("clear") || d.contains("limpo") || d.contains("sol") ->
+                if (isDay == 0) "<svg width=\"$size\" height=\"$size\" viewBox=\"0 0 64 64\"><path d=\"M40 14a18 18 0 1 0 10 32 15 15 0 0 1-10-32z\" fill=\"#fde68a\"/><circle cx=\"46\" cy=\"18\" r=\"2\" fill=\"#fff\"/></svg>"
+                else "<svg width=\"$size\" height=\"$size\" viewBox=\"0 0 64 64\"><circle cx=\"32\" cy=\"32\" r=\"14\" fill=\"#fbbf24\"/><g stroke=\"#fde047\" stroke-width=\"3.5\" stroke-linecap=\"round\"><line x1=\"32\" y1=\"6\" x2=\"32\" y2=\"12\"/><line x1=\"32\" y1=\"52\" x2=\"32\" y2=\"58\"/><line x1=\"6\" y1=\"32\" x2=\"12\" y2=\"32\"/><line x1=\"52\" y1=\"32\" x2=\"58\" y2=\"32\"/><line x1=\"14\" y1=\"14\" x2=\"18\" y2=\"18\"/><line x1=\"46\" y1=\"46\" x2=\"50\" y2=\"50\"/><line x1=\"14\" y1=\"50\" x2=\"18\" y2=\"46\"/><line x1=\"46\" y1=\"18\" x2=\"50\" y2=\"14\"/></g></svg>"
+            d.contains("partly") || d.contains("parcial") ->
+                "<svg width=\"$size\" height=\"$size\" viewBox=\"0 0 64 64\"><circle cx=\"24\" cy=\"24\" r=\"10\" fill=\"#fbbf24\"/><path d=\"M22 48h25a9 9 0 0 0 1.5-17.8A13 13 0 0 0 24 27a9.5 9.5 0 0 0-2 21z\" fill=\"#e2e8f0\"/></svg>"
+            else ->
+                "<svg width=\"$size\" height=\"$size\" viewBox=\"0 0 64 64\"><path d=\"M16 46h32a11 11 0 0 0 2-21.8A16 16 0 0 0 19 20a12 12 0 0 0-3 26z\" fill=\"#cbd5e1\"/></svg>"
+        }
+    }
+
+    private fun renderClima() {
+        val c = latestClima
+        if (c == null || c.optString("cidade", "").isEmpty()) {
+            playNext()
+            return
+        }
+
+        val cidade = c.optString("cidade", "")
+        val uf = c.optString("estado", "")
+        val regiao = c.optString("regiao", "")
+        val temp = c.optInt("temperatura")
+        val sensacao = c.optInt("sensacao", temp)
+        val minHoje = c.optInt("min_hoje", temp)
+        val maxHoje = c.optInt("max_hoje", temp)
+        val umidade = if (!c.isNull("umidade")) "${c.optInt("umidade")}%" else "--"
+        val vento = if (!c.isNull("vento_kmh")) "${c.optInt("vento_kmh")} km/h" else "--"
+        val chuva = "${c.optInt("chance_chuva", 0)}%"
+        val uv = if (!c.isNull("uv_max")) "${c.optInt("uv_max")}" else "--"
+        val uvNivel = c.optString("uv_nivel", "Radiação solar")
+        val nascer = c.optString("nascer_sol", "")
+        val por = c.optString("por_sol", "")
+        val isDay = c.optInt("is_day", 1)
+        val desc = c.optString("descricao", "")
+        val cond = c.optString("condicao", desc)
+
+        val bg = when {
+            isDay == 0 -> "linear-gradient(135deg,#020617 0%,#0f172a 55%,#1e1b4b 100%)"
+            cond.lowercase(Locale.ROOT).contains("rain") || desc.lowercase(Locale.ROOT).contains("chuva") -> "linear-gradient(135deg,#090d16 0%,#172554 55%,#1e293b 100%)"
+            cond.lowercase(Locale.ROOT).contains("clear") || desc.lowercase(Locale.ROOT).contains("limpo") -> "linear-gradient(135deg,#0c4a6e 0%,#0369a1 45%,#0284c7 80%,#f59e0b 145%)"
+            else -> "linear-gradient(135deg,#0f172a 0%,#1e3a5f 55%,#334155 100%)"
+        }
+
+        val isPortrait = stageContainer.height > stageContainer.width
+        val prevArr = c.optJSONArray("previsao") ?: JSONArray()
+        val prevBuilder = StringBuilder()
+        for (i in 0 until minOf(prevArr.length(), 4)) {
+            val d = prevArr.getJSONObject(i)
+            val dCond = d.optString("condicao", d.optString("descricao", ""))
+            prevBuilder.append(
+                "<div class=\"pcol\">" +
+                "<div class=\"pdia\">${escapeHtml(d.optString("dia", ""))} <span class=\"pdata\">${escapeHtml(d.optString("data_curta", ""))}</span></div>" +
+                "<div class=\"pico\">${getClimaSvg(dCond, if (isPortrait) 34 else 38, 1)}</div>" +
+                "<div class=\"ptemp\"><b>${d.optInt("max")}°</b> <span>${d.optInt("min")}°</span></div>" +
+                "<div class=\"prain\">☔ ${d.optInt("chance_chuva", 0)}%</div>" +
+                "</div>"
+            )
+        }
+
+        currentMediaName = "Clima: $cidade ${temp}°C"
+        statusPlayer = "reproduzindo"
+
+        val html = """
+            <!DOCTYPE html><html><head><meta charset="UTF-8"/>
+            <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no"/>
+            <style>
+              * { margin:0; padding:0; box-sizing:border-box; }
+              html, body { width:100%; height:100%; overflow:hidden; font-family:Roboto,Arial,sans-serif; color:#fff; background:$bg; }
+              .outer { display:table; width:100%; height:100%; }
+              .cell { display:table-cell; vertical-align:middle; text-align:center; padding:${if (isPortrait) "16px 14px" else "14px 22px"}; }
+              .card { display:inline-block; width:100%; max-width:${if (isPortrait) "560px" else "980px"}; background:rgba(15,23,42,0.76); border:1px solid rgba(148,163,184,0.28); border-radius:18px; padding:${if (isPortrait) "18px 16px" else "18px 26px"}; text-align:left; }
+              .hdr { display:table; width:100%; margin-bottom:12px; }
+              .hdr-l { display:table-cell; vertical-align:middle; }
+              .hdr-r { display:table-cell; vertical-align:middle; text-align:right; font-size:12px; color:#cbd5e1; }
+              .badge { display:inline-block; background:rgba(59,130,246,0.25); border:1px solid rgba(96,165,250,0.45); color:#bae6fd; font-size:11px; font-weight:700; text-transform:uppercase; letter-spacing:1px; padding:4px 10px; border-radius:999px; }
+              .hero { display:table; width:100%; padding-bottom:12px; margin-bottom:12px; border-bottom:1px solid rgba(148,163,184,0.22); }
+              .hero-ico { display:table-cell; vertical-align:middle; width:${if (isPortrait) "86px" else "110px"}; text-align:center; }
+              .hero-temp { display:table-cell; vertical-align:middle; width:${if (isPortrait) "130px" else "170px"}; padding-right:12px; border-right:1px solid rgba(148,163,184,0.22); }
+              .temp { font-size:${if (isPortrait) "56px" else "72px"}; font-weight:700; line-height:0.95; }
+              .minmax { margin-top:6px; font-size:14px; font-weight:600; }
+              .cmax { color:#fbbf24; margin-right:8px; }
+              .cmin { color:#7dd3fc; }
+              .hero-info { display:table-cell; vertical-align:middle; padding-left:14px; }
+              .cidade { font-size:${if (isPortrait) "22px" else "30px"}; font-weight:700; line-height:1.1; }
+              .uf { color:#60a5fa; }
+              .desc { font-size:${if (isPortrait) "15px" else "18px"}; color:#bae6fd; margin-top:4px; text-transform:capitalize; }
+              .sens { font-size:13px; color:#cbd5e1; margin-top:4px; }
+              .metrics { display:table; width:100%; table-layout:fixed; border-collapse:separate; border-spacing:6px; margin-bottom:10px; }
+              .mrow { display:table-row; }
+              .mbox { display:table-cell; background:rgba(30,41,59,0.78); border:1px solid rgba(148,163,184,0.18); border-radius:12px; padding:9px 8px; text-align:center; }
+              .mlbl { font-size:11px; text-transform:uppercase; color:#94a3b8; }
+              .mval { font-size:${if (isPortrait) "18px" else "20px"}; font-weight:700; margin-top:3px; }
+              .msub { font-size:11px; color:#7dd3fc; }
+              .ptitle { font-size:11px; text-transform:uppercase; letter-spacing:1px; color:#94a3b8; font-weight:700; margin-bottom:6px; }
+              .ptbl { display:table; width:100%; table-layout:fixed; border-collapse:separate; border-spacing:6px 0; }
+              .pcol { display:table-cell; background:rgba(15,23,42,0.65); border:1px solid rgba(148,163,184,0.16); border-radius:12px; text-align:center; padding:8px 4px; }
+              .pdia { font-size:12px; font-weight:700; color:#e2e8f0; }
+              .pdata { font-size:10px; color:#94a3b8; font-weight:400; display:block; }
+              .pico { margin:4px 0; }
+              .ptemp { font-size:15px; }
+              .ptemp span { color:#94a3b8; font-size:13px; }
+              .prain { font-size:11px; color:#7dd3fc; margin-top:2px; }
+            </style>
+            </head><body>
+            <div class="outer"><div class="cell"><div class="card">
+              <div class="hdr">
+                <div class="hdr-l"><span class="badge">Previsão do Tempo${if (regiao.isNotEmpty()) " • ${escapeHtml(regiao)}" else ""}</span></div>
+                <div class="hdr-r">${if (nascer.isNotEmpty() && por.isNotEmpty()) "🌅 ${escapeHtml(nascer)} • 🌇 ${escapeHtml(por)}" else ""}</div>
+              </div>
+              <div class="hero">
+                <div class="hero-ico">${getClimaSvg(cond, if (isPortrait) 76 else 96, isDay)}</div>
+                <div class="hero-temp">
+                  <div class="temp">${temp}°</div>
+                  <div class="minmax"><span class="cmax">↑ ${maxHoje}°</span><span class="cmin">↓ ${minHoje}°</span></div>
+                </div>
+                <div class="hero-info">
+                  <div class="cidade">${escapeHtml(cidade)}${if (uf.isNotEmpty()) " <span class=\"uf\">${escapeHtml(uf)}</span>" else ""}</div>
+                  <div class="desc">${escapeHtml(desc)}</div>
+                  <div class="sens">Sensação térmica: <b>${sensacao}°C</b></div>
+                </div>
+              </div>
+              <div class="metrics">
+                ${if (isPortrait) """
+                  <div class="mrow">
+                    <div class="mbox"><div class="mlbl">💧 Umidade</div><div class="mval">$umidade</div><div class="msub">Ar relativo</div></div>
+                    <div class="mbox"><div class="mlbl">💨 Vento</div><div class="mval">$vento</div><div class="msub">Velocidade</div></div>
+                  </div>
+                  <div class="mrow">
+                    <div class="mbox"><div class="mlbl">☔ Chuva Hoje</div><div class="mval">$chuva</div><div class="msub">Probabilidade</div></div>
+                    <div class="mbox"><div class="mlbl">☀️ Índice UV</div><div class="mval">$uv</div><div class="msub">${escapeHtml(uvNivel)}</div></div>
+                  </div>
+                """ else """
+                  <div class="mrow">
+                    <div class="mbox"><div class="mlbl">💧 Umidade</div><div class="mval">$umidade</div><div class="msub">Ar relativo</div></div>
+                    <div class="mbox"><div class="mlbl">💨 Vento</div><div class="mval">$vento</div><div class="msub">Velocidade</div></div>
+                    <div class="mbox"><div class="mlbl">☔ Chuva Hoje</div><div class="mval">$chuva</div><div class="msub">Probabilidade</div></div>
+                    <div class="mbox"><div class="mlbl">☀️ Índice UV</div><div class="mval">$uv</div><div class="msub">${escapeHtml(uvNivel)}</div></div>
+                  </div>
+                """}
+              </div>
+              <div class="ptitle">Próximos Dias</div>
+              <div class="ptbl">$prevBuilder</div>
+            </div></div></div>
+            </body></html>
+        """.trimIndent()
+
+        webView.alpha = 0f
+        webView.visibility = View.VISIBLE
+        webView.loadDataWithBaseURL(serverUrl, html, "text/html", "UTF-8", null)
+        webView.animate().alpha(1f).setDuration(450L).start()
+
+        val durSec = activeConfig.optInt("clima_duracao", 10).coerceAtLeast(5)
+        armWatchdog(durSec * 1000L) { playNext() }
     }
 
     private fun sendHeartbeat() {
@@ -615,7 +949,7 @@ class PlayerActivity : AppCompatActivity() {
                 val body = JSONObject().apply {
                     put("status_player", statusPlayer)
                     put("versao_android", "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
-                    put("versao_player", "3.2.8-android-${BuildConfig.PLAYER_TIER}")
+                    put("versao_player", "3.2.9-android-${BuildConfig.PLAYER_TIER}")
                     put("navegador", "Native TextureView (${Build.MODEL})")
                     put("resolucao", "${resources.displayMetrics.widthPixels}x${resources.displayMetrics.heightPixels}")
                     put("armazenamento_livre", cacheManager.getAvailableBytes())
