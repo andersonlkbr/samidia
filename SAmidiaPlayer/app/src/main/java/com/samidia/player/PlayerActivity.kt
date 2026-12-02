@@ -387,7 +387,7 @@ class PlayerActivity : AppCompatActivity() {
                 }
                 val dynHtml = """
                     <!DOCTYPE html><html><head><meta charset="UTF-8"/>
-                    <link rel="stylesheet" href="$serverUrl/player.css?v=3.2.0"/>
+                    <link rel="stylesheet" href="$serverUrl/player.css?v=3.2.6"/>
                     <script src="$serverUrl/dynamic-renderer.js?v=3.2.0"></script>
                     </head><body style="margin:0;background:#000;overflow:hidden;">
                     <div id="root" style="position:fixed;top:0;left:0;right:0;bottom:0;"></div>
@@ -416,8 +416,10 @@ class PlayerActivity : AppCompatActivity() {
                     return
                 }
                 currentBitmap = bmp
+                imageView.alpha = 0f
                 imageView.setImageBitmap(bmp)
                 imageView.visibility = View.VISIBLE
+                imageView.animate().alpha(1f).setDuration(650L).start()
                 armWatchdog(durSec * 1000L) { reportEnd(true) }
             }
             "video" -> {
@@ -515,7 +517,7 @@ class PlayerActivity : AppCompatActivity() {
                 val body = JSONObject().apply {
                     put("status_player", statusPlayer)
                     put("versao_android", "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
-                    put("versao_player", "3.0.0-android-${BuildConfig.PLAYER_TIER}")
+                    put("versao_player", "3.2.6-android-${BuildConfig.PLAYER_TIER}")
                     put("navegador", "Native VideoView (${Build.MODEL})")
                     put("resolucao", "${resources.displayMetrics.widthPixels}x${resources.displayMetrics.heightPixels}")
                     put("armazenamento_livre", cacheManager.getAvailableBytes())
