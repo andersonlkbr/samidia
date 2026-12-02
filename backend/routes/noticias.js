@@ -8,6 +8,8 @@ const extractOgImage = require('../utils/extractOgImage');
 const { stripHtml } = require('../middleware/security');
 const {
   G1_NACIONAL_RSS,
+  UOL_BRASIL_RSS,
+  TERRA_BRASIL_RSS,
   getEstadoInfo,
   normalizeText,
 } = require('../data/regioesBrasil');
@@ -15,7 +17,7 @@ const {
 const parser = new Parser({
   timeout: 6000,
   customFields: {
-    item: ['media:content', 'media:thumbnail'],
+    item: ['media:content', 'media:thumbnail', 'description'],
   },
 });
 
@@ -135,9 +137,11 @@ function buildRegionalFeedPlan({ cidade, estado, regiao, escopo, customFeeds, gl
   }
 
   if (finalEscopo === 'nacional') {
-    pushUnique({ url: G1_NACIONAL_RSS, label: 'G1 Brasil', maxItems: 6, skipOg: false });
+    pushUnique({ url: G1_NACIONAL_RSS, label: 'G1 Brasil', maxItems: 4, skipOg: false, isNational: true });
+    pushUnique({ url: UOL_BRASIL_RSS, label: 'UOL', maxItems: 3, skipOg: false, isNational: true, preferWithImage: true });
+    pushUnique({ url: TERRA_BRASIL_RSS, label: 'Terra', maxItems: 3, skipOg: false, isNational: true });
     for (const url of gFeeds) {
-      pushUnique({ url, label: 'Notícias', maxItems: 6, skipOg: false });
+      pushUnique({ url, label: 'Notícias', maxItems: 3, skipOg: false, isNational: true });
     }
     return { plan, estadoInfo, finalEscopo };
   }
@@ -165,17 +169,21 @@ function buildRegionalFeedPlan({ cidade, estado, regiao, escopo, customFeeds, gl
     pushUnique({
       url: estadoInfo.g1_rss,
       label: `G1 ${estadoInfo.nome}`,
-      maxItems: 8,
+      maxItems: finalEscopo === 'estado' ? 6 : 4,
       skipOg: false,
     });
   } else {
     for (const url of gFeeds) {
-      pushUnique({ url, label: 'Notícias', maxItems: 6, skipOg: false });
+      pushUnique({ url, label: 'Notícias', maxItems: 4, skipOg: false });
     }
   }
 
-  // 4) Fallback nacional
-  pushUnique({ url: G1_NACIONAL_RSS, label: 'G1 Brasil', maxItems: 6, skipOg: false });
+  // 4) Mix nacional: UOL + Terra + G1 Brasil (para variedade de portais e cobertura Brasil + Região)
+  if (finalEscopo !== 'estado') {
+    pushUnique({ url: UOL_BRASIL_RSS, label: 'UOL', maxItems: 3, skipOg: false, isNational: true, preferWithImage: true });
+    pushUnique({ url: TERRA_BRASIL_RSS, label: 'Terra', maxItems: 2, skipOg: false, isNational: true });
+  }
+  pushUnique({ url: G1_NACIONAL_RSS, label: 'G1 Brasil', maxItems: 2, skipOg: false, isNational: true });
 
   return { plan, estadoInfo, finalEscopo };
 }
@@ -226,17 +234,24 @@ async function buscarNoticiasRegionais({
   const seenTitles = new Set();
 
   for (const entry of plan) {
-    if (noticias.length >= 8) break;
+    if (noticias.length >= 11) break;
     try {
       const feed = await fetchAndParseFeed(entry.url);
-      let rawItems = Array.isArray(feed.items) ? feed.items.slice(0, 25) : [];
+      let rawItems = Array.isArray(feed.items) ? feed.items.slice(0, 30) : [];
 
-      // Em modo 'auto'/'estado', promove para o topo matérias que citam a cidade/região da TV
-      if ((cityNeedle || regiaoNeedle) && rawItems.length > 1) {
+      // Em feeds como UOL (que misturam chamadas só de texto com matérias com foto), prioriza os que já trazem foto
+      if (entry.preferWithImage && rawItems.length > 1) {
+        const withImg = rawItems.filter((it) => Boolean(extractFeedImage(it)));
+        const withoutImg = rawItems.filter((it) => !extractFeedImage(it));
+        rawItems = [...withImg, ...withoutImg];
+      }
+
+      // Em feeds regionais, promove para o topo matérias que citam a cidade/região da TV
+      if (!entry.isNational && (cityNeedle || regiaoNeedle) && rawItems.length > 1) {
         const localMatches = [];
         const others = [];
         for (const it of rawItems) {
-          const hay = normalizeText(`${it.title || ''} ${it.contentSnippet || ''}`);
+          const hay = normalizeText(`${it.title || ''} ${it.description || ''} ${it.contentSnippet || ''}`);
           const matched =
             (cityNeedle && cityNeedle.length >= 3 && hay.includes(cityNeedle)) ||
             (regiaoNeedle && regiaoNeedle.length >= 3 && hay.includes(regiaoNeedle));
@@ -252,9 +267,12 @@ async function buscarNoticiasRegionais({
 
       let addedFromFeed = 0;
       for (const item of rawItems) {
-        if (noticias.length >= 8 || addedFromFeed >= entry.maxItems) break;
-        const titulo = stripHtml(item.title || '');
-        if (!titulo) continue;
+        if (noticias.length >= 11 || addedFromFeed >= entry.maxItems) break;
+        const hasExplicitTitle = Boolean(item.title && stripHtml(item.title).trim());
+        const titulo = stripHtml(
+          hasExplicitTitle ? item.title : (item.contentSnippet || item.description || '')
+        ).replace(/\s+/g, ' ').trim();
+        if (!titulo || titulo.length < 10) continue;
         const normTitle = normalizeText(titulo);
         if (seenTitles.has(normTitle)) continue;
         seenTitles.add(normTitle);
@@ -272,11 +290,15 @@ async function buscarNoticiasRegionais({
         }
 
         const feedTitle = stripHtml(feed.title || entry.label || 'Notícias');
-        const fonteFinal = entry.label && feedTitle.toLowerCase().includes('google')
-          ? entry.label
-          : feedTitle.replace(/^g1\s*>\s*/i, 'G1 ');
+        const fonteFinal =
+          entry.label && (entry.label === 'UOL' || entry.label === 'Terra' || entry.label === 'G1 Brasil' || feedTitle.toLowerCase().includes('google'))
+            ? entry.label
+            : feedTitle.replace(/^g1\s*>\s*/i, 'G1 ');
 
-        let resumoLimpo = stripHtml(item.contentSnippet || '').replace(/\s+/g, ' ').trim();
+        const rawResumo = hasExplicitTitle
+          ? (item.contentSnippet || item.description || '')
+          : (item['content:encodedSnippet'] || '');
+        let resumoLimpo = stripHtml(rawResumo).replace(/\s+/g, ' ').trim();
         if (resumoLimpo && titulo && resumoLimpo.toLowerCase().startsWith(titulo.toLowerCase().slice(0, 35))) {
           resumoLimpo = resumoLimpo.slice(titulo.length).replace(/^[\s\-–—:•|]+/, '').trim();
         }
@@ -286,11 +308,15 @@ async function buscarNoticiasRegionais({
           resumoLimpo = `${(lastSpace > 90 ? cut.slice(0, lastSpace) : cut).replace(/[,;:\s]+$/, '')}...`;
         }
 
+        const badgeLocal = entry.isNational
+          ? 'Brasil'
+          : (item.__localMatch && cidade ? `${cidade}${estadoInfo ? '/' + estadoInfo.uf : ''}` : regiaoBadge);
+
         noticias.push({
           titulo,
           resumo: resumoLimpo,
           fonte: fonteFinal,
-          regiao_label: item.__localMatch && cidade ? `${cidade}${estadoInfo ? '/' + estadoInfo.uf : ''}` : regiaoBadge,
+          regiao_label: badgeLocal,
           escopo: finalEscopo,
           local_match: Boolean(item.__localMatch),
           imagem: imagem || null,

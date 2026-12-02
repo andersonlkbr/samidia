@@ -35,6 +35,8 @@ const ESTADOS_BRASIL = {
 };
 
 const G1_NACIONAL_RSS = 'https://g1.globo.com/rss/g1/';
+const UOL_BRASIL_RSS = 'https://rss.home.uol.com.br/index.xml';
+const TERRA_BRASIL_RSS = 'https://www.terra.com.br/noticias/rss.xml';
 
 function normalizeText(str) {
   return String(str || '')
@@ -71,6 +73,8 @@ function listarEstados() {
 module.exports = {
   ESTADOS_BRASIL,
   G1_NACIONAL_RSS,
+  UOL_BRASIL_RSS,
+  TERRA_BRASIL_RSS,
   normalizeText,
   getEstadoInfo,
   getDefaultTimezoneForUf,
