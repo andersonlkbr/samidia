@@ -426,6 +426,8 @@ router.put('/:id', autenticar, async (req, res) => {
       'noticias_feeds',
       'orientacao',
       'resolucao',
+      'escala_tela',
+      'margem_overscan',
       'modo_exibicao',
       'rotacao',
       'timezone',
@@ -514,6 +516,8 @@ router.put('/:id/config', autenticar, async (req, res) => {
       'clima_duracao',
       'orientacao',
       'resolucao',
+      'escala_tela',
+      'margem_overscan',
       'modo_exibicao',
       'rotacao',
       'timezone',
@@ -547,6 +551,10 @@ router.put('/:id/config', autenticar, async (req, res) => {
           val = ESCOPOS_NOTICIAS.has(val) ? val : 'auto';
         } else if (key === 'noticias_feeds') {
           val = sanitizeFeedsText(val) || null;
+        } else if (key === 'escala_tela') {
+          val = Math.max(50, Math.min(125, Number(val) || 100));
+        } else if (key === 'margem_overscan') {
+          val = Math.max(0, Math.min(12, Number(val) || 0));
         }
         params.push(val);
       }
@@ -585,7 +593,10 @@ router.get('/:id/config', autenticar, async (req, res) => {
       noticias_duracao: tv.noticias_duracao,
       clima_duracao: tv.clima_duracao,
       orientacao: tv.orientacao,
-      resolucao: tv.resolucao,
+      resolucao: tv.resolucao || '1280x720',
+      resolucao_detectada: tv.resolucao_detectada || null,
+      escala_tela: Number(tv.escala_tela) || 100,
+      margem_overscan: Number(tv.margem_overscan) || 0,
       modo_exibicao: tv.modo_exibicao,
       rotacao: tv.rotacao,
       timezone: tv.timezone,

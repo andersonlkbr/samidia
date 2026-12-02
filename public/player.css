@@ -359,17 +359,17 @@ video::-webkit-media-controls-enclosure {
   display: table-cell;
   vertical-align: middle;
   text-align: center;
-  padding: 24px 36px;
+  padding: 14px 28px;
 }
 
 .clima-card {
   display: inline-block;
-  width: 92%;
-  max-width: 1060px;
+  width: 94%;
+  max-width: 1080px;
   background: rgba(15, 23, 42, 0.72);
   border: 1px solid rgba(148, 163, 184, 0.28);
-  border-radius: 22px;
-  padding: 28px 36px;
+  border-radius: 20px;
+  padding: 20px 30px;
   text-align: left;
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
 }
@@ -377,7 +377,7 @@ video::-webkit-media-controls-enclosure {
 .clima-header {
   display: table;
   width: 100%;
-  margin-bottom: 18px;
+  margin-bottom: 12px;
 }
 
 .clima-header-left {
@@ -413,29 +413,29 @@ video::-webkit-media-controls-enclosure {
 .clima-hero {
   display: table;
   width: 100%;
-  padding-bottom: 22px;
-  margin-bottom: 20px;
+  padding-bottom: 14px;
+  margin-bottom: 14px;
   border-bottom: 1px solid rgba(148, 163, 184, 0.22);
 }
 
 .clima-hero-icon {
   display: table-cell;
   vertical-align: middle;
-  width: 145px;
+  width: 125px;
   text-align: center;
-  padding-right: 16px;
+  padding-right: 12px;
 }
 
 .clima-hero-temp-col {
   display: table-cell;
   vertical-align: middle;
-  width: 230px;
-  padding-right: 24px;
+  width: 210px;
+  padding-right: 20px;
   border-right: 1px solid rgba(148, 163, 184, 0.22);
 }
 
 .clima-temp {
-  font-size: 96px;
+  font-size: 82px;
   font-weight: 700;
   color: #ffffff;
   line-height: 0.95;
@@ -496,7 +496,7 @@ video::-webkit-media-controls-enclosure {
   display: table;
   width: 100%;
   table-layout: fixed;
-  margin-bottom: 20px;
+  margin-bottom: 14px;
   border-collapse: separate;
   border-spacing: 10px 0;
   margin-left: -10px;
@@ -508,7 +508,7 @@ video::-webkit-media-controls-enclosure {
   background: rgba(30, 41, 59, 0.78);
   border: 1px solid rgba(148, 163, 184, 0.18);
   border-radius: 14px;
-  padding: 14px 16px;
+  padding: 10px 12px;
   text-align: center;
 }
 
@@ -557,7 +557,7 @@ video::-webkit-media-controls-enclosure {
   border: 1px solid rgba(148, 163, 184, 0.16);
   border-radius: 14px;
   text-align: center;
-  padding: 14px 10px;
+  padding: 10px 8px;
   vertical-align: top;
 }
 
@@ -889,10 +889,10 @@ video::-webkit-media-controls-enclosure {
 
 .dyn-card-panel {
   max-width: 1080px;
-  margin: 48px auto 0 auto;
+  margin: 24px auto 0 auto;
   background: rgba(15, 23, 42, 0.78);
   border-radius: 18px;
-  padding: 40px 48px;
+  padding: 28px 38px;
   text-align: left;
 }
 
@@ -937,43 +937,43 @@ video::-webkit-media-controls-enclosure {
 /* Aniversariantes */
 .dyn-bday-wrap {
   max-width: 1120px;
-  margin: 40px auto 0 auto;
+  margin: 18px auto 0 auto;
 }
 
 .dyn-bday-grid {
-  margin-top: 28px;
+  margin-top: 16px;
   text-align: center;
 }
 
 .dyn-bday-card {
   display: inline-block;
   vertical-align: top;
-  width: 220px;
-  margin: 10px;
+  width: 210px;
+  margin: 8px;
   background: rgba(15, 23, 42, 0.78);
   border: 2px solid #f472b6;
   border-radius: 16px;
-  padding: 20px 16px;
+  padding: 14px 12px;
   text-align: center;
 }
 
 .dyn-bday-photo {
-  width: 86px;
-  height: 86px;
+  width: 72px;
+  height: 72px;
   border-radius: 50%;
   object-fit: cover;
-  margin-bottom: 12px;
+  margin-bottom: 8px;
 }
 
 .dyn-bday-avatar {
-  width: 82px;
-  height: 82px;
-  line-height: 82px;
+  width: 70px;
+  height: 70px;
+  line-height: 70px;
   border-radius: 50%;
-  font-size: 36px;
+  font-size: 30px;
   font-weight: 800;
   color: #ffffff;
-  margin: 0 auto 12px auto;
+  margin: 0 auto 8px auto;
 }
 
 .dyn-bday-name {

@@ -188,11 +188,31 @@ export default function Campanhas() {
 
               <p className="text-slate-400 text-xs mb-3 line-clamp-2 flex-grow">{c.descricao || 'Sem descrição.'}</p>
 
-              {(c.data_inicio || c.data_fim || c.hora_inicio) && (
-                <p className="text-[11px] text-slate-400 mb-3 bg-slate-900/60 rounded px-2.5 py-1">
-                  Agenda: {c.data_inicio || '∞'} → {c.data_fim || '∞'} {c.hora_inicio ? `(${c.hora_inicio}-${c.hora_fim})` : ''}
-                </p>
-              )}
+              {(c.data_inicio || c.data_fim || c.hora_inicio || c.hora_fim) && (() => {
+                const now = new Date();
+                const hoje = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+                const horaAtual = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+                let foraHorario = false;
+                if (c.data_inicio && c.data_inicio > hoje) foraHorario = true;
+                if (c.data_fim && c.data_fim < hoje) foraHorario = true;
+                if (c.hora_inicio && c.hora_fim) {
+                  if (c.hora_inicio <= c.hora_fim) {
+                    if (horaAtual < c.hora_inicio || horaAtual > c.hora_fim) foraHorario = true;
+                  } else if (horaAtual < c.hora_inicio && horaAtual > c.hora_fim) {
+                    foraHorario = true;
+                  }
+                } else if (c.hora_inicio && horaAtual < c.hora_inicio) {
+                  foraHorario = true;
+                } else if (c.hora_fim && horaAtual > c.hora_fim) {
+                  foraHorario = true;
+                }
+                return (
+                  <p className={`text-[11px] mb-3 rounded px-2.5 py-1.5 ${foraHorario && c.ativo ? 'bg-amber-500/15 border border-amber-500/40 text-amber-300 font-medium' : 'bg-slate-900/60 text-slate-400'}`}>
+                    {foraHorario && c.ativo ? '⚠ Fora do horário agora — ' : ''}
+                    Agenda: {c.data_inicio || '∞'} → {c.data_fim || '∞'} {(c.hora_inicio || c.hora_fim) ? `(${c.hora_inicio || '00:00'}-${c.hora_fim || '23:59'})` : '(24h)'}
+                  </p>
+                );
+              })()}
 
               <div className="flex justify-between items-center mt-auto pt-3 border-t border-slate-700">
                 <button
@@ -271,14 +291,28 @@ export default function Campanhas() {
                   <input type="date" value={formData.data_fim} onChange={(e) => setFormData({ ...formData, data_fim: e.target.value })} className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-slate-100" />
                 </div>
               </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs text-slate-400 mb-1">Hora Início</label>
-                  <input type="time" value={formData.hora_inicio} onChange={(e) => setFormData({ ...formData, hora_inicio: e.target.value })} className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-slate-100" />
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs text-slate-400">Janela de Horário (opcional — deixe em branco para exibir 24h)</span>
+                  {(formData.hora_inicio || formData.hora_fim) && (
+                    <button
+                      type="button"
+                      onClick={() => setFormData({ ...formData, hora_inicio: '', hora_fim: '' })}
+                      className="text-[11px] text-blue-400 hover:text-blue-300 underline"
+                    >
+                      Exibir 24h (limpar)
+                    </button>
+                  )}
                 </div>
-                <div>
-                  <label className="block text-xs text-slate-400 mb-1">Hora Fim</label>
-                  <input type="time" value={formData.hora_fim} onChange={(e) => setFormData({ ...formData, hora_fim: e.target.value })} className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-slate-100" />
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">Hora Início</label>
+                    <input type="time" value={formData.hora_inicio} onChange={(e) => setFormData({ ...formData, hora_inicio: e.target.value })} className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-slate-100" />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">Hora Fim</label>
+                    <input type="time" value={formData.hora_fim} onChange={(e) => setFormData({ ...formData, hora_fim: e.target.value })} className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-slate-100" />
+                  </div>
                 </div>
               </div>
               {isSuperAdmin && empresas.length > 0 && !editing && (

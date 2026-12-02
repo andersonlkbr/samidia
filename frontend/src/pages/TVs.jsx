@@ -66,6 +66,16 @@ const ESCOPO_LABELS = {
   personalizado: 'RSS Personalizado da TV',
 };
 
+const RESOLUCOES_OPCOES = [
+  { value: '1280x720', label: '1280 × 720 — HD (Ideal TV 32")' },
+  { value: '1366x768', label: '1366 × 768 — HD Wide (TV 32" / 39")' },
+  { value: '1600x900', label: '1600 × 900 — HD+ (Mais margem)' },
+  { value: '1920x1080', label: '1920 × 1080 — Full HD (TV 43"+)' },
+  { value: '1080x1920', label: '1080 × 1920 — Vertical Full HD' },
+  { value: '720x1280', label: '720 × 1280 — Vertical HD' },
+  { value: 'auto', label: 'Automático (Ajuste proporcional)' },
+];
+
 const STATUS_BADGE = {
   reproduzindo: { label: 'Reproduzindo', cls: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30' },
   online: { label: 'Online', cls: 'bg-green-500/15 text-green-400 border-green-500/30' },
@@ -303,7 +313,9 @@ export default function TVs() {
       noticias_escopo: tv.noticias_escopo || 'auto',
       noticias_feeds: tv.noticias_feeds || '',
       orientacao: tv.orientacao || 'horizontal',
-      resolucao: tv.resolucao || '1920x1080',
+      resolucao: tv.resolucao || '1280x720',
+      escala_tela: Number(tv.escala_tela) || 100,
+      margem_overscan: Number(tv.margem_overscan) || 0,
       modo_exibicao: tv.modo_exibicao || 'cover',
       rotacao: Number(tv.rotacao) || 0,
       timezone: tv.timezone || 'America/Fortaleza',
@@ -678,7 +690,13 @@ export default function TVs() {
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
                 <div className="bg-slate-900 p-3 rounded-lg"><span className="text-slate-400 block">SO / Android</span><span className="text-slate-100 font-medium">{selectedTv.versao_android || '-'}</span></div>
                 <div className="bg-slate-900 p-3 rounded-lg"><span className="text-slate-400 block">Versão Player</span><span className="text-slate-100 font-medium">{selectedTv.versao_player || '-'}</span></div>
-                <div className="bg-slate-900 p-3 rounded-lg"><span className="text-slate-400 block">Resolução / Orientação</span><span className="text-slate-100 font-medium">{selectedTv.resolucao} ({selectedTv.orientacao})</span></div>
+                <div className="bg-slate-900 p-3 rounded-lg">
+                  <span className="text-slate-400 block">Resolução / Orientação</span>
+                  <span className="text-slate-100 font-medium">{selectedTv.resolucao} ({selectedTv.orientacao})</span>
+                  {selectedTv.resolucao_detectada && (
+                    <span className="text-[11px] text-slate-400 block mt-0.5">Detectada: {selectedTv.resolucao_detectada}</span>
+                  )}
+                </div>
                 <div className="bg-slate-900 p-3 rounded-lg"><span className="text-slate-400 block">Armazenamento Livre</span><span className="text-slate-100 font-medium">{formatBytes(selectedTv.armazenamento_livre)} / {formatBytes(selectedTv.armazenamento_total)}</span></div>
                 <div className="bg-slate-900 p-3 rounded-lg"><span className="text-slate-400 block">Sync / Playlist</span><span className="text-slate-100 font-medium">{selectedTv.progresso_sync ?? 100}% ({selectedTv.playlist_ativa || '-'})</span></div>
                 <div className="bg-slate-900 p-3 rounded-lg"><span className="text-slate-400 block">Uptime</span><span className="text-slate-100 font-medium">{selectedTv.uptime_segundos ? `${Math.floor(selectedTv.uptime_segundos / 60)} min` : '-'}</span></div>
@@ -778,12 +796,11 @@ export default function TVs() {
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-slate-400 mb-1">Resolução</label>
+                  <label className="block text-xs font-medium text-slate-400 mb-1">Resolução da Tela</label>
                   <select value={formData.resolucao} onChange={(e) => setFormData({ ...formData, resolucao: e.target.value })} className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100">
-                    <option value="1920x1080">1920 × 1080 (Full HD)</option>
-                    <option value="1080x1920">1080 × 1920 (Vertical)</option>
-                    <option value="1280x720">1280 × 720 (HD)</option>
-                    <option value="720x1280">720 × 1280 (HD Vertical)</option>
+                    {RESOLUCOES_OPCOES.map((r) => (
+                      <option key={r.value} value={r.value}>{r.label}</option>
+                    ))}
                   </select>
                 </div>
                 <div>
@@ -821,6 +838,65 @@ export default function TVs() {
               <button onClick={() => setShowConfigModal(false)} className="text-slate-400 hover:text-white"><X size={20} /></button>
             </div>
             <form onSubmit={handleSaveConfig} className="p-4 overflow-y-auto space-y-4 text-sm">
+              {/* Resolução, Escala e Margem (TVs 32", HD, Full HD) */}
+              <div className="bg-slate-900/70 border border-blue-500/30 rounded-xl p-3.5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h4 className="text-xs font-semibold uppercase tracking-wide text-blue-400">
+                    Resolução & Enquadramento da Tela
+                  </h4>
+                  {selectedTv.resolucao_detectada && (
+                    <span className="text-[11px] text-slate-400">
+                      Tela detectada: <b className="text-slate-200">{selectedTv.resolucao_detectada}</b>
+                    </span>
+                  )}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">Resolução Virtual</label>
+                    <select
+                      value={configData.resolucao || '1280x720'}
+                      onChange={(e) => setConfigData({ ...configData, resolucao: e.target.value })}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-2 text-slate-100"
+                    >
+                      {RESOLUCOES_OPCOES.map((r) => (
+                        <option key={r.value} value={r.value}>{r.label}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">
+                      Zoom / Escala ({configData.escala_tela || 100}%)
+                    </label>
+                    <input
+                      type="range"
+                      min={70}
+                      max={115}
+                      step={1}
+                      value={configData.escala_tela || 100}
+                      onChange={(e) => setConfigData({ ...configData, escala_tela: Number(e.target.value) })}
+                      className="w-full mt-2"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">
+                      Margem de Segurança / Overscan ({configData.margem_overscan || 0}%)
+                    </label>
+                    <input
+                      type="range"
+                      min={0}
+                      max={8}
+                      step={1}
+                      value={configData.margem_overscan || 0}
+                      onChange={(e) => setConfigData({ ...configData, margem_overscan: Number(e.target.value) })}
+                      className="w-full mt-2"
+                    />
+                  </div>
+                </div>
+                <p className="text-[11px] text-slate-400">
+                  Para TVs de 32&quot;, recomendamos <b>1280 × 720</b> ou <b>1366 × 768</b> com margem de segurança de <b>2%</b> para evitar cortes nas bordas em Clima, Aniversariantes e Comunicados.
+                </p>
+              </div>
+
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block text-xs text-slate-400 mb-1">Orientação</label>
@@ -849,6 +925,7 @@ export default function TVs() {
                 </div>
               </div>
 
+              {/* Resolução, Escala e Margem (TVs 32", HD, Full HD) */}
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block text-xs text-slate-400 mb-1">Perfil de Vídeo</label>

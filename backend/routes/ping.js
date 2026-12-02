@@ -36,7 +36,8 @@ router.post('/:tvId', autenticarDispositivo, async (req, res) => {
       params.push(String(b.navegador).slice(0, 160));
     }
     if (b.resolucao !== undefined) {
-      updates.push('resolucao = ?');
+      // Salva a resolução física reportada pelo dispositivo SEM sobrescrever a resolução configurada no painel
+      updates.push('resolucao_detectada = ?');
       params.push(String(b.resolucao).slice(0, 32));
     }
     if (b.orientacao !== undefined && (b.orientacao === 'horizontal' || b.orientacao === 'vertical')) {

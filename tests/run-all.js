@@ -639,4 +639,28 @@ test('Clima e Notícias pela região de cada TV: 27 UFs, plano de feeds por esta
   assert.equal(pl2.json.config.estado, 'BA');
   assert.equal(pl2.json.config.noticias_escopo, 'estado');
   assert.notEqual(pl2.headers.get('etag'), etagPE, 'Alterar região da TV deve invalidar o ETag da playlist');
+
+  // 7. Resolução configurada, escala_tela e margem_overscan não são sobrescritas pelo heartbeat (960x540)
+  const updRes = await req('PUT', `/api/tv/${tvPE.json.id}/config`, {
+    token: adminToken,
+    body: { resolucao: '1366x768', escala_tela: 92, margem_overscan: 3 },
+  });
+  assert.equal(updRes.status, 200);
+
+  const hb = await req('POST', `/api/ping/${tvPE.json.id}`, {
+    deviceToken: tvPE.json.device_token,
+    body: { status_player: 'reproduzindo', resolucao: '960x540', versao_player: '3.0.0-modern' },
+  });
+  assert.equal(hb.status, 200);
+
+  const cfgAfterHb = await req('GET', `/api/tv/${tvPE.json.id}/config`, { token: adminToken });
+  assert.equal(cfgAfterHb.json.resolucao, '1366x768', 'Heartbeat não pode sobrescrever resolução configurada no painel');
+  assert.equal(cfgAfterHb.json.resolucao_detectada, '960x540');
+  assert.equal(cfgAfterHb.json.escala_tela, 92);
+  assert.equal(cfgAfterHb.json.margem_overscan, 3);
+
+  const pl3 = await req('GET', `/api/playlist/${tvPE.json.id}`, { deviceToken: tvPE.json.device_token });
+  assert.equal(pl3.json.config.resolucao, '1366x768');
+  assert.equal(pl3.json.config.escala_tela, 92);
+  assert.equal(pl3.json.config.margem_overscan, 3);
 });

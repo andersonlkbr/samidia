@@ -365,31 +365,69 @@
     }
   }
 
+  function resolveVirtualCanvas(cfg) {
+    const orient = cfg.orientacao === 'vertical' ? 'vertical' : 'horizontal';
+    const raw = String(cfg.resolucao || '1280x720').trim().toLowerCase();
+    let cw = orient === 'vertical' ? 720 : 1280;
+    let ch = orient === 'vertical' ? 1280 : 720;
+
+    if (raw !== 'auto' && raw !== 'padrao') {
+      const m = raw.match(/^(\d{3,4})x(\d{3,4})$/);
+      if (m) {
+        const pw = parseInt(m[1], 10);
+        const ph = parseInt(m[2], 10);
+        if (pw >= 640 && ph >= 480) {
+          cw = pw;
+          ch = ph;
+        }
+      }
+    }
+
+    if (orient === 'vertical' && cw > ch) {
+      const tmp = cw;
+      cw = ch;
+      ch = tmp;
+    } else if (orient === 'horizontal' && ch > cw) {
+      const tmp = cw;
+      cw = ch;
+      ch = tmp;
+    }
+
+    // Garante largura mínima de canvas virtual (1280x720 horizontal / 720x1280 vertical)
+    // para que Clima, Aniversariantes e Comunicado nunca cortem em TV Boxes 960x540 (TV 32")
+    if (orient === 'horizontal' && (cw < 1280 || ch < 720)) {
+      cw = 1280;
+      ch = 720;
+    } else if (orient === 'vertical' && (cw < 720 || ch < 1280)) {
+      cw = 720;
+      ch = 1280;
+    }
+
+    return { width: cw, height: ch };
+  }
+
   function applyLayoutConfig() {
     const cfg = state.config || {};
     const rot = Number(cfg.rotacao) || 0;
-    const w = window.innerWidth;
-    const h = window.innerHeight;
+    const winW = window.innerWidth || 1280;
+    const winH = window.innerHeight || 720;
+    const canvas = resolveVirtualCanvas(cfg);
+    const escalaPct = Math.max(50, Math.min(125, Number(cfg.escala_tela) || 100));
+    const overscanPct = Math.max(0, Math.min(12, Number(cfg.margem_overscan) || 0));
 
-    if (rot === 90 || rot === 270) {
-      viewportEl.style.width = `${h}px`;
-      viewportEl.style.height = `${w}px`;
-      viewportEl.style.top = `${(h - w) / 2}px`;
-      viewportEl.style.left = `${(w - h) / 2}px`;
-      viewportEl.style.transform = `rotate(${rot}deg)`;
-    } else if (rot === 180) {
-      viewportEl.style.width = '100%';
-      viewportEl.style.height = '100%';
-      viewportEl.style.top = '0';
-      viewportEl.style.left = '0';
-      viewportEl.style.transform = 'rotate(180deg)';
-    } else {
-      viewportEl.style.width = '100%';
-      viewportEl.style.height = '100%';
-      viewportEl.style.top = '0';
-      viewportEl.style.left = '0';
-      viewportEl.style.transform = '';
-    }
+    const safeW = winW * (1 - (overscanPct * 2) / 100);
+    const safeH = winH * (1 - (overscanPct * 2) / 100);
+    const swapped = rot === 90 || rot === 270;
+    const availW = swapped ? safeH : safeW;
+    const availH = swapped ? safeW : safeH;
+    const scale = Math.min(availW / canvas.width, availH / canvas.height) * (escalaPct / 100);
+
+    viewportEl.style.width = `${canvas.width}px`;
+    viewportEl.style.height = `${canvas.height}px`;
+    viewportEl.style.left = `${(winW - canvas.width) / 2}px`;
+    viewportEl.style.top = `${(winH - canvas.height) / 2}px`;
+    viewportEl.style.transformOrigin = 'center center';
+    viewportEl.style.transform = `${rot ? `rotate(${rot}deg) ` : ''}scale(${scale.toFixed(4)})`;
 
     const classes = ['mode-modern'];
     if (cfg.exibir_relogio === false && cfg.exibir_clima === false) classes.push('no-footer');

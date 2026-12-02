@@ -207,34 +207,67 @@
   /* =========================
      ROTACAO E LAYOUT (SEM SUPORTE NATIVO)
   ========================= */
+  function resolveVirtualCanvas(cfg) {
+    var orient = cfg.orientacao === 'vertical' ? 'vertical' : 'horizontal';
+    var raw = String(cfg.resolucao || '1280x720').toLowerCase();
+    var cw = orient === 'vertical' ? 720 : 1280;
+    var ch = orient === 'vertical' ? 1280 : 720;
+
+    if (raw !== 'auto' && raw !== 'padrao') {
+      var m = raw.match(/^(\d{3,4})x(\d{3,4})$/);
+      if (m) {
+        var pw = parseInt(m[1], 10);
+        var ph = parseInt(m[2], 10);
+        if (pw >= 640 && ph >= 480) {
+          cw = pw;
+          ch = ph;
+        }
+      }
+    }
+
+    if (orient === 'vertical' && cw > ch) {
+      var tmp1 = cw; cw = ch; ch = tmp1;
+    } else if (orient === 'horizontal' && ch > cw) {
+      var tmp2 = cw; cw = ch; ch = tmp2;
+    }
+
+    if (orient === 'horizontal' && (cw < 1280 || ch < 720)) {
+      cw = 1280; ch = 720;
+    } else if (orient === 'vertical' && (cw < 720 || ch < 1280)) {
+      cw = 720; ch = 1280;
+    }
+    return { width: cw, height: ch };
+  }
+
   function applyLayoutConfig() {
     var cfg = state.config || {};
     var rot = parseInt(cfg.rotacao, 10) || 0;
-    var w = win.innerWidth || doc.documentElement.clientWidth || 1280;
-    var h = win.innerHeight || doc.documentElement.clientHeight || 720;
+    var winW = win.innerWidth || doc.documentElement.clientWidth || 1280;
+    var winH = win.innerHeight || doc.documentElement.clientHeight || 720;
+    var canvas = resolveVirtualCanvas(cfg);
+    var escalaPct = parseInt(cfg.escala_tela, 10) || 100;
+    if (escalaPct < 50) escalaPct = 50;
+    if (escalaPct > 125) escalaPct = 125;
+    var overscanPct = parseInt(cfg.margem_overscan, 10) || 0;
+    if (overscanPct < 0) overscanPct = 0;
+    if (overscanPct > 12) overscanPct = 12;
 
-    if (rot === 90 || rot === 270) {
-      viewportEl.style.width = h + 'px';
-      viewportEl.style.height = w + 'px';
-      viewportEl.style.top = ((h - w) / 2) + 'px';
-      viewportEl.style.left = ((w - h) / 2) + 'px';
-      viewportEl.style.webkitTransform = 'rotate(' + rot + 'deg)';
-      viewportEl.style.transform = 'rotate(' + rot + 'deg)';
-    } else if (rot === 180) {
-      viewportEl.style.width = '100%';
-      viewportEl.style.height = '100%';
-      viewportEl.style.top = '0';
-      viewportEl.style.left = '0';
-      viewportEl.style.webkitTransform = 'rotate(180deg)';
-      viewportEl.style.transform = 'rotate(180deg)';
-    } else {
-      viewportEl.style.width = '100%';
-      viewportEl.style.height = '100%';
-      viewportEl.style.top = '0';
-      viewportEl.style.left = '0';
-      viewportEl.style.webkitTransform = '';
-      viewportEl.style.transform = '';
-    }
+    var safeW = winW * (1 - (overscanPct * 2) / 100);
+    var safeH = winH * (1 - (overscanPct * 2) / 100);
+    var swapped = (rot === 90 || rot === 270);
+    var availW = swapped ? safeH : safeW;
+    var availH = swapped ? safeW : safeH;
+    var scale = Math.min(availW / canvas.width, availH / canvas.height) * (escalaPct / 100);
+    var tf = (rot ? ('rotate(' + rot + 'deg) ') : '') + 'scale(' + scale.toFixed(4) + ')';
+
+    viewportEl.style.width = canvas.width + 'px';
+    viewportEl.style.height = canvas.height + 'px';
+    viewportEl.style.left = ((winW - canvas.width) / 2) + 'px';
+    viewportEl.style.top = ((winH - canvas.height) / 2) + 'px';
+    viewportEl.style.webkitTransformOrigin = 'center center';
+    viewportEl.style.transformOrigin = 'center center';
+    viewportEl.style.webkitTransform = tf;
+    viewportEl.style.transform = tf;
 
     var classes = ['mode-legacy'];
     if (cfg.exibir_relogio === false && cfg.exibir_clima === false) {

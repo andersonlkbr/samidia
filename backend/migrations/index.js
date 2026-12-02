@@ -454,6 +454,15 @@ const migrations = [
       await safeAlter(db, 'ALTER TABLE tvs ADD COLUMN noticias_feeds TEXT');
     },
   },
+  {
+    version: 6,
+    name: '006_tv_escala_resolucao',
+    up: async (db) => {
+      await safeAlter(db, 'ALTER TABLE tvs ADD COLUMN resolucao_detectada TEXT');
+      await safeAlter(db, 'ALTER TABLE tvs ADD COLUMN escala_tela INTEGER DEFAULT 100');
+      await safeAlter(db, 'ALTER TABLE tvs ADD COLUMN margem_overscan INTEGER DEFAULT 0');
+    },
+  },
 ];
 
 async function runMigrations(db) {

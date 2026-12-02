@@ -143,7 +143,7 @@ router.get('/:tv', autenticarDispositivo, async (req, res) => {
 
   try {
     const tvRow = await db.getAsync(
-      `SELECT id, empresa_id, nome, cidade, estado, regiao, orientacao, resolucao, modo_exibicao, rotacao,
+      `SELECT id, empresa_id, nome, cidade, estado, regiao, orientacao, resolucao, escala_tela, margem_overscan, modo_exibicao, rotacao,
               timezone, heartbeat_interval, sync_interval, perfil_video,
               noticias_frequencia, clima_frequencia, noticias_duracao, clima_duracao,
               noticias_escopo, noticias_feeds,
@@ -324,7 +324,9 @@ router.get('/:tv', autenticarDispositivo, async (req, res) => {
       noticias_escopo: tvRow?.noticias_escopo || 'auto',
       noticias_feeds_hash: feedsHash,
       orientacao: tvRow?.orientacao || 'horizontal',
-      resolucao: tvRow?.resolucao || '1920x1080',
+      resolucao: tvRow?.resolucao || '1280x720',
+      escala_tela: Number(tvRow?.escala_tela) || 100,
+      margem_overscan: Number(tvRow?.margem_overscan) || 0,
       modo_exibicao: tvRow?.modo_exibicao || 'cover',
       rotacao: Number(tvRow?.rotacao) || 0,
       timezone: zoned.timezone,
