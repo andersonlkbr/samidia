@@ -276,9 +276,19 @@ async function buscarNoticiasRegionais({
           ? entry.label
           : feedTitle.replace(/^g1\s*>\s*/i, 'G1 ');
 
+        let resumoLimpo = stripHtml(item.contentSnippet || '').replace(/\s+/g, ' ').trim();
+        if (resumoLimpo && titulo && resumoLimpo.toLowerCase().startsWith(titulo.toLowerCase().slice(0, 35))) {
+          resumoLimpo = resumoLimpo.slice(titulo.length).replace(/^[\s\-–—:•|]+/, '').trim();
+        }
+        if (resumoLimpo.length > 150) {
+          const cut = resumoLimpo.slice(0, 150);
+          const lastSpace = cut.lastIndexOf(' ');
+          resumoLimpo = `${(lastSpace > 90 ? cut.slice(0, lastSpace) : cut).replace(/[,;:\s]+$/, '')}...`;
+        }
+
         noticias.push({
           titulo,
-          resumo: stripHtml(item.contentSnippet || '').slice(0, 220),
+          resumo: resumoLimpo,
           fonte: fonteFinal,
           regiao_label: item.__localMatch && cidade ? `${cidade}${estadoInfo ? '/' + estadoInfo.uf : ''}` : regiaoBadge,
           escopo: finalEscopo,

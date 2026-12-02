@@ -1,7 +1,7 @@
-const SHELL_CACHE = 'samidia-shell-v3-2-5';
+const SHELL_CACHE = 'samidia-shell-v3-2-6';
 const SHELL_ASSETS = [
   '/player.html',
-  '/player.css?v=3.2.5',
+  '/player.css?v=3.2.6',
   '/dynamic-renderer.js?v=3.2.0',
   '/player-modern.js?v=3.2.5',
   '/player-legacy.js?v=3.2.5',
