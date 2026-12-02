@@ -104,6 +104,7 @@ class PlayerActivity : AppCompatActivity() {
     @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        TlsTrustHelper.installIfNeeded(applicationContext)
 
         // Mantém tela sempre ligada de forma nativa e segura
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -517,7 +518,7 @@ class PlayerActivity : AppCompatActivity() {
                 val body = JSONObject().apply {
                     put("status_player", statusPlayer)
                     put("versao_android", "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
-                    put("versao_player", "3.2.6-android-${BuildConfig.PLAYER_TIER}")
+                    put("versao_player", "3.2.7-android-${BuildConfig.PLAYER_TIER}")
                     put("navegador", "Native VideoView (${Build.MODEL})")
                     put("resolucao", "${resources.displayMetrics.widthPixels}x${resources.displayMetrics.heightPixels}")
                     put("armazenamento_livre", cacheManager.getAvailableBytes())
